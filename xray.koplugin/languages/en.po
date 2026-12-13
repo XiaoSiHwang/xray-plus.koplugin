@@ -947,6 +947,9 @@ msgstr "Language"
 msgid "menu_linked_entries_settings"
 msgstr "Linked Entries Settings"
 
+msgid "menu_llm_wiki"
+msgstr "LLM-Wiki Knowledge Base"
+
 msgid "menu_locations"
 msgstr "Locations"
 
@@ -1039,6 +1042,24 @@ msgstr "Set API Key from Phone/PC (QR Code)"
 
 msgid "menu_welcome_quick_setup"
 msgstr "Welcome & Quick Setup..."
+
+msgid "menu_wiki_concurrency"
+msgstr "Parallel Chunk Workers"
+
+msgid "menu_wiki_enable"
+msgstr "Enable LLM-Wiki Chunk Analysis Engine"
+
+msgid "menu_wiki_reset"
+msgstr "Reset Current Book Wiki/X-Ray"
+
+msgid "menu_wiki_run_synthesis"
+msgstr "Re-analyze X-Ray from Current Wiki"
+
+msgid "menu_wiki_secondary_ingest"
+msgstr "Use Secondary Model for Wiki Chunk Building"
+
+msgid "menu_wiki_status"
+msgstr "View Book Wiki Status/Files"
 
 msgid "menu_xray"
 msgstr "X-Ray"
@@ -1840,6 +1861,105 @@ msgstr "Select AI Provider"
 
 msgid "welcome_tag"
 msgstr "WELCOME TO X-RAY"
+
+msgid "wiki_concurrency_custom_btn"
+msgstr "Custom..."
+
+msgid "wiki_concurrency_custom_desc"
+msgstr "Number of chunks analyzed in parallel per wave. Higher values are faster but may hit API rate limits."
+
+msgid "wiki_concurrency_custom_title"
+msgstr "Custom Parallel Workers (1-16)"
+
+msgid "wiki_concurrency_default_tag"
+msgstr "Default"
+
+msgid "wiki_concurrency_dialog_title"
+msgstr "Parallel Chunk Workers (Current: %d)\nRuns multiple chunks in parallel per wave, then writes Wiki updates in chapter order."
+
+msgid "wiki_concurrency_invalid"
+msgstr "Please enter an integer between %d and %d."
+
+msgid "wiki_concurrency_saved"
+msgstr "Parallel chunk workers set to %d."
+
+msgid "wiki_disabled"
+msgstr "Disabled"
+
+msgid "wiki_enabled"
+msgstr "Enabled"
+
+msgid "wiki_err_no_api_key"
+msgstr "Please configure an AI API key first."
+
+msgid "wiki_fetch_done"
+msgstr "LLM-Wiki build & analysis complete (%d new chunk(s))."
+
+msgid "wiki_fetch_failed"
+msgstr "LLM-Wiki analysis stopped: "
+
+msgid "wiki_fetch_started"
+msgstr "Stage 1/2: Building LLM-Wiki from book chunks, then analyzing X-Ray…"
+
+msgid "wiki_file_empty"
+msgstr "(File is empty or has not been generated yet.)"
+
+msgid "wiki_never"
+msgstr "Never"
+
+msgid "wiki_no_data_for_synthesis"
+msgstr "No LLM-Wiki has been built for this book yet. Run Fetch X-Ray Data or Pre-generate Entire Book first to build the Wiki."
+
+msgid "wiki_reset_confirm"
+msgstr "Reset the LLM-Wiki knowledge base and X-Ray cache for this book? The next scan will rebuild the Wiki from scratch."
+
+msgid "wiki_reset_done"
+msgstr "Book LLM-Wiki and X-Ray data have been cleared."
+
+msgid "wiki_reset_ok"
+msgstr "Reset Wiki"
+
+msgid "wiki_run_synthesis_now"
+msgstr "Re-analyze from Wiki"
+
+msgid "wiki_scan_already_running"
+msgstr "An X-Ray/Wiki scan is already running. Please wait for it to finish."
+
+msgid "wiki_status_arcs"
+msgstr "Plot Arcs"
+
+msgid "wiki_status_chunks"
+msgstr "Built Chunks"
+
+msgid "wiki_status_engine"
+msgstr "Engine"
+
+msgid "wiki_status_last_synth"
+msgstr "Last Wiki Analysis"
+
+msgid "wiki_status_notes"
+msgstr "Wiki Notes"
+
+msgid "wiki_status_path"
+msgstr "Directory"
+
+msgid "wiki_status_title"
+msgstr "LLM-Wiki Knowledge Base"
+
+msgid "wiki_synthesis_done"
+msgstr "Wiki analysis complete.\nMerged duplicates: %d\nCharacters: %d\nPlot arcs: %d"
+
+msgid "wiki_synthesis_failed"
+msgstr "Wiki analysis failed: "
+
+msgid "wiki_synthesis_running"
+msgstr "Stage 2/2: Analyzing Characters/Plot/Timeline/Locations/Terms from LLM-Wiki…"
+
+msgid "wiki_view_index"
+msgstr "View index.md"
+
+msgid "wiki_view_log"
+msgstr "View log.md"
 
 msgid "xray_disabled_label"
 msgstr "Disabled"

@@ -2773,6 +2773,10 @@ function M:clearCache()
     if not self.cache_manager then self.cache_manager = require(plugin_path .. "xray_cachemanager"):new() end
     if self.ui and self.ui.document and self.ui.document.file then
         self.cache_manager:clearCache(self.ui.document.file)
+        local ok_ws, WikiStore = pcall(require, plugin_path .. "xray_wiki_store")
+        if ok_ws and WikiStore and WikiStore.clearWiki then
+            pcall(function() WikiStore.clearWiki(self.ui.document.file) end)
+        end
     end
     self._pending_series_sync = nil
     self.characters = {}

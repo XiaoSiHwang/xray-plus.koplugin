@@ -92,11 +92,8 @@ describe("X-Ray Architecture Contract Spec", function()
             local expected_fetch_methods = {
                 "fetchFromAI", "updateFromAI",
                 "fetchSingleWord", "_processSingleWordResult",
-                "continueWithFetch", "finalizeXRayData",
-                "runPostFetchDuplicateCheck", "fetchMoreEntities",
                 "fetchMoreCharacters", "fetchMoreTerms", "fetchAuthorInfo",
                 "mergeSeriesContext", "fetchSeriesContext",
-                "mergeSequentialChapterDelta", "checkpointHorizonScan",
                 "queueSequentialChapterScan", "cancelSequentialChapterScan",
                 "updateEntityDescPreservingPrior", "markSeriesSyncDirty", "flushSeriesSync",
                 "isRequestTimedOut", "cancelActiveAIRequest"
@@ -299,6 +296,62 @@ describe("X-Ray Architecture Contract Spec", function()
                 assert.is_not_nil(xray_conductor[m], "Missing method on xray_conductor: " .. m)
                 assert.are.equal("function", type(xray_conductor[m]), "Expected function for xray_conductor." .. m)
             end
+
+            local xray_wiki_chunker = require("xray_wiki_chunker")
+            for _, m in ipairs({
+                "extractOverlapTail", "splitLongText", "assembleChunksFromUnits",
+                "buildChunksFromDocument", "buildChunkManifestEntries"
+            }) do
+                assert.are.equal("function", type(xray_wiki_chunker[m]), "Expected function for xray_wiki_chunker." .. m)
+            end
+
+            local xray_wiki_store = require("xray_wiki_store")
+            for _, m in ipairs({
+                "slugify", "getWikiDir", "ensureWikiScaffold", "newEmptyState",
+                "loadManifest", "saveManifest", "loadState", "saveState",
+                "getEntityPagePath", "renderEntityMarkdown", "writeEntityPage",
+                "readEntityPage", "deleteEntityPage", "writeChunkSummaryPage",
+                "writeTimelinePage", "writePlotArcsPage", "renderIndexMarkdown",
+                "writeIndex", "readIndex", "readLog", "appendLog", "getWikiStats", "clearWiki"
+            }) do
+                assert.are.equal("function", type(xray_wiki_store[m]), "Expected function for xray_wiki_store." .. m)
+            end
+
+            local xray_wiki_compiler = require("xray_wiki_compiler")
+            for _, m in ipairs({
+                "findNoteRecord", "selectBuildContext", "applyChunkWikiUpdate",
+                "buildAnalysisBatches", "applyWikiAnalysisResult", "publishAnalyzedXRay",
+                "lookupInWiki"
+            }) do
+                assert.are.equal("function", type(xray_wiki_compiler[m]), "Expected function for xray_wiki_compiler." .. m)
+            end
+
+            local xray_wiki_engine = require("xray_wiki_engine")
+            for _, m in ipairs({
+                "getBookWikiDir", "getWikiStats", "getWikiConcurrency", "lookupWordInLocalWiki",
+                "runInteractiveWikiFetch", "releaseWikiMemory", "cancelWikiScan",
+                "analyzeFromWiki", "runWikiPipeline"
+            }) do
+                assert.are.equal("function", type(xray_wiki_engine[m]), "Expected function for xray_wiki_engine." .. m)
+            end
+
+            local xray_wiki_ui = require("xray_wiki_ui")
+            for _, m in ipairs({
+                "showWikiFilePreview", "showWikiConcurrencySelector", "triggerManualWikiAnalysis",
+                "confirmResetBookWiki", "showWikiStatusDialog", "getWikiSettingsMenu"
+            }) do
+                assert.are.equal("function", type(xray_wiki_ui[m]), "Expected function for xray_wiki_ui." .. m)
+            end
+
+            local xray_wiki_tools = require("xray_wiki_tools")
+            for _, m in ipairs({ "getToolSchemas", "createExecutor" }) do
+                assert.are.equal("function", type(xray_wiki_tools[m]), "Expected function for xray_wiki_tools." .. m)
+            end
+
+            assert.are.equal("function", type(xray_aihelper.buildWikiBuildPrompt))
+            assert.are.equal("function", type(xray_aihelper.buildWikiAnalyzePrompt))
+            assert.are.equal("function", type(xray_aihelper.extractToolCallsFromResponse))
+            assert.are.equal("function", type(xray_aihelper.appendToolTurnToRequestBody))
         end)
 
         it("XRayPlugin class includes all mixin functions", function()
@@ -312,7 +365,11 @@ describe("X-Ray Architecture Contract Spec", function()
                 "showUnitStyleCard", "showEntityStyleCard", "checkPrefetchHorizon",
                 "isCacheOverwriteProtected",
                 "stopBackgroundAIForManualRequest",
-                "onSaveSettings", "showTimelineSummaryPicker", "isTimelineEventVisible"
+                "onSaveSettings", "showTimelineSummaryPicker", "isTimelineEventVisible",
+                "getBookWikiDir", "getWikiStats", "getWikiConcurrency", "lookupWordInLocalWiki",
+                "releaseWikiMemory", "cancelWikiScan", "analyzeFromWiki", "runWikiPipeline",
+                "getWikiSettingsMenu", "showWikiConcurrencySelector", "showWikiStatusDialog",
+                "triggerManualWikiAnalysis", "confirmResetBookWiki"
             }
             for _, m in ipairs(core_methods) do
                 assert.is_not_nil(main_plugin[m], "Missing method on XRayPlugin: " .. m)

@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Language-Team: French\n"
+"Language-Team: fr\n"
 "Language: fr\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -1261,6 +1261,10 @@ msgstr "Langue"
 msgid "menu_linked_entries_settings"
 msgstr "Paramètres des entrées liées"
 
+# en-hash: f5be7c08d418799da27376058c24bf30
+msgid "menu_llm_wiki"
+msgstr "Base de connaissances LLM-Wiki"
+
 # en-hash: eebd338ddbd547e41e4a1296de82963a
 msgid "menu_locations"
 msgstr "Lieux"
@@ -1384,6 +1388,30 @@ msgstr "Configurer la clé API via smartphone / PC (QR Code)"
 # en-hash: a7c2b2011b7d2850cb512d993e312e49
 msgid "menu_welcome_quick_setup"
 msgstr "Bienvenue et configuration rapide..."
+
+# en-hash: f8a97feefabb7d807e216779a80d5e67
+msgid "menu_wiki_concurrency"
+msgstr "Analyse parallèle par lots"
+
+# en-hash: 184f86a958eabf8fec050eac3fb75f83
+msgid "menu_wiki_enable"
+msgstr "Activer le moteur d'analyse LLM-Wiki"
+
+# en-hash: a013d851fe2ad7d00b612de63da57b84
+msgid "menu_wiki_reset"
+msgstr "Réinitialiser le Wiki du livre"
+
+# en-hash: f7ce586868016a3e5849c4e9716c90b5
+msgid "menu_wiki_run_synthesis"
+msgstr "Lancer la synthèse/Lint Wiki maintenant"
+
+# en-hash: cc497b93e157cb8d1354dc8adcaad1d8
+msgid "menu_wiki_secondary_ingest"
+msgstr "Utiliser le modèle secondaire pour l'ingestion"
+
+# en-hash: cf0cd180af740375a2993ef713d01d78
+msgid "menu_wiki_status"
+msgstr "Voir l'état/fichiers Wiki du livre"
 
 # en-hash: 0863526e514d88cd2d00b39f8dda0920
 msgid "menu_xray"
@@ -2452,6 +2480,138 @@ msgstr "Sélectionner le fournisseur d'IA"
 # en-hash: b88c7d8b4f064676524e945ceb6fc35c
 msgid "welcome_tag"
 msgstr "BIENVENUE DANS X-RAY"
+
+# en-hash: 5e2f683aacb9d5f3635b3f88583dec80
+msgid "wiki_concurrency_custom_btn"
+msgstr "Personnalisé..."
+
+# en-hash: d0c251acf58fb6aad998f31dfbe0b68b
+msgid "wiki_concurrency_custom_desc"
+msgstr "Nombre de segments analysés en parallèle par vague. Des valeurs plus élevées sont plus rapides mais peuvent atteindre les limites API."
+
+# en-hash: 7cba8a8ce2a4f4a780b509ec2e21d610
+msgid "wiki_concurrency_custom_title"
+msgstr "Tâches parallèles personnalisées (1-16)"
+
+# en-hash: 7a1920d61156abc05a60135aefe8bc67
+msgid "wiki_concurrency_default_tag"
+msgstr "Par défaut"
+
+# en-hash: 3d95059707981087d70b8e49f970888c
+msgid "wiki_concurrency_dialog_title"
+msgstr "Analyse parallèle par lots (Actuel : %d)\nTraite plusieurs segments en parallèle par vague puis écrit les mises à jour Wiki dans l'ordre des chapitres."
+
+# en-hash: 583819a922189125108407585ca0892f
+msgid "wiki_concurrency_invalid"
+msgstr "Veuillez saisir un entier entre %d et %d."
+
+# en-hash: e380511b3deb48d3f5ad676acb66cbba
+msgid "wiki_concurrency_saved"
+msgstr "Nombre de tâches parallèles défini sur %d."
+
+# en-hash: b9f5c797ebbf55adccdd8539a65a0241
+msgid "wiki_disabled"
+msgstr "Désactivé"
+
+# en-hash: 00d23a76e43b46dae9ec7aa9dcbebb32
+msgid "wiki_enabled"
+msgstr "Activé"
+
+# en-hash: 8e4cfb2efd2ba0827f2bf1e8730a4028
+msgid "wiki_err_no_api_key"
+msgstr "Veuillez d'abord configurer une clé API IA."
+
+# en-hash: 3b6883330ec8a6a3398253975ae5cb2f
+msgid "wiki_fetch_done"
+msgstr "Analyse LLM-Wiki terminée (%d nouveaux blocs)."
+
+# en-hash: 291869a936b2ab50ac9d3548536f2cfc
+msgid "wiki_fetch_failed"
+msgstr "Analyse LLM-Wiki arrêtée : "
+
+# en-hash: 9a825cf3426ad9541c3d0be32d13f87f
+msgid "wiki_fetch_started"
+msgstr "Démarrage de l'analyse par blocs LLM-Wiki…"
+
+# en-hash: 781e1343e0f6e3949c35f7cc621a1392
+msgid "wiki_file_empty"
+msgstr "(Le fichier est vide ou n'a pas encore été généré.)"
+
+# en-hash: 6e7b34fa59e1bd229b207892956dc41c
+msgid "wiki_never"
+msgstr "Jamais"
+
+# en-hash: 8ac6f03333d9b1376370c8e8e1248038
+msgid "wiki_no_data_for_synthesis"
+msgstr "Aucun bloc LLM-Wiki n'a encore été ingéré pour ce livre."
+
+# en-hash: 0e6d1e0800728d4d28fb1147a5b7d155
+msgid "wiki_reset_confirm"
+msgstr "Réinitialiser le Wiki LLM-Wiki de ce livre ? Le dossier .sdr/xray_wiki sera supprimé."
+
+# en-hash: 966957fbd52031f92dcd11eb7c7194a5
+msgid "wiki_reset_done"
+msgstr "Les données LLM-Wiki du livre ont été effacées."
+
+# en-hash: 626e2ca3658a5311a7f58f712b254bb7
+msgid "wiki_reset_ok"
+msgstr "Réinitialiser le Wiki"
+
+# en-hash: b3869d7e414ba07e6b1db05198aa9c60
+msgid "wiki_run_synthesis_now"
+msgstr "Lancer synthèse/Lint"
+
+# en-hash: 39a8b2130985f29d66f4eabec7db620f
+msgid "wiki_scan_already_running"
+msgstr "Une analyse X-Ray/Wiki est déjà en cours. Veuillez patienter."
+
+# en-hash: 8fd7644bb6fbe93687328c99df1b02c7
+msgid "wiki_status_arcs"
+msgstr "Arcs narratifs"
+
+# en-hash: d6f0f8ced3fc6361340c1d6584437196
+msgid "wiki_status_chunks"
+msgstr "Blocs ingérés"
+
+# en-hash: 7bfa30721c5e726ff17e3f972237a82c
+msgid "wiki_status_engine"
+msgstr "Moteur"
+
+# en-hash: e5253a6c2f1e0811b5e0d15df39861d9
+msgid "wiki_status_last_synth"
+msgstr "Dernière synthèse/Lint"
+
+# en-hash: 7c4bca6e716fef9a7a0ba14fc205e379
+msgid "wiki_status_notes"
+msgstr "Notes Wiki"
+
+# en-hash: e73cda510e8bb947f7e61089e5581494
+msgid "wiki_status_path"
+msgstr "Répertoire"
+
+# en-hash: f5be7c08d418799da27376058c24bf30
+msgid "wiki_status_title"
+msgstr "État LLM-Wiki"
+
+# en-hash: 8d91c1f7bb7d558540850246ecc98687
+msgid "wiki_synthesis_done"
+msgstr "Synthèse/Lint Wiki terminée.\nDoublons fusionnés : %d\nEntrées affinées : %d\nArcs narratifs : %d"
+
+# en-hash: f18d1189c11d2e566347f1c889942a86
+msgid "wiki_synthesis_failed"
+msgstr "Échec de la synthèse/Lint Wiki : "
+
+# en-hash: 4c29200776d50b10435d05d0d8f5dcc4
+msgid "wiki_synthesis_running"
+msgstr "Exécution de la synthèse/Lint LLM-Wiki…"
+
+# en-hash: 029d39321f74a1d1bde691eb6d568dbe
+msgid "wiki_view_index"
+msgstr "Voir index.md"
+
+# en-hash: e574105456b23c050a980edb6dd7c6ae
+msgid "wiki_view_log"
+msgstr "Voir log.md"
 
 # en-hash: b9f5c797ebbf55adccdd8539a65a0241
 msgid "xray_disabled_label"

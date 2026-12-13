@@ -444,20 +444,41 @@ function AIHelper:getSystemInstructionText()
     return base
 end
 
-function AIHelper:buildComprehensiveRequest(title, author, context, prompt_override)
+function AIHelper:buildComprehensiveRequest(title, author, context, prompt_override, model_opts)
     local prompt = prompt_override or self:createPrompt(title, author, context, "comprehensive_xray")
     local primary = self.settings.primary_ai or DEFAULT_AI.primary
     local secondary = self.settings.secondary_ai or DEFAULT_AI.secondary
 
+    local ai_order = { primary, secondary }
+    local prefer_stream = false
+    local custom_system_prompt = nil
+    local use_wiki_tools = false
+    if type(model_opts) == "table" then
+        if model_opts.prefer_secondary == true then
+            ai_order = { secondary, primary }
+        end
+        prefer_stream = (model_opts.prefer_stream == true)
+        use_wiki_tools = (model_opts.wiki_tools == true)
+        if type(model_opts.system_prompt) == "string" and model_opts.system_prompt ~= "" then
+            custom_system_prompt = model_opts.system_prompt
+        end
+    end
+    local WikiTools = nil
+    if use_wiki_tools then
+        local ok_wt, wt = pcall(require, plugin_path .. "xray_wiki_tools")
+        if ok_wt and wt then WikiTools = wt end
+    end
+
     local requests = {}
-    for _, ai in ipairs({ primary, secondary }) do
+    for _, ai in ipairs(ai_order) do
         local config = self.providers[ai.provider]
         if config and config.api_key and config.api_key ~= "" then
-            local url, headers, body, stream_format
+            local url, headers, body, stream_format, protocol
             local resolved_model = self:resolveModel(ai.provider, ai.model)
             if ai.provider == "gemini" then
+                protocol = "gemini"
                 local model = resolved_model or DEFAULT_AI.primary.model
-                local system_instruction_text = self:getSystemInstructionText()
+                local system_instruction_text = custom_system_prompt or self:getSystemInstructionText()
                 url = "https://generativelanguage.googleapis.com/v1beta/models/" .. model .. ":generateContent"
                 headers = { ["Content-Type"] = "application/json", ["x-goog-api-key"] = config.api_key }
                 
@@ -496,7 +517,7 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                     end
                 end
                 
-                body = json.encode({
+                local gemini_payload = {
                     contents = {{ role = "user", parts = {{ text = prompt }} }},
                     system_instruction = { parts = {{ text = system_instruction_text }} },
                     safetySettings = {
@@ -506,8 +527,13 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                         { category = "HARM_CATEGORY_DANGEROUS_CONTENT", threshold = "BLOCK_NONE" }
                     },
                     generationConfig = gen_config
-                })
+                }
+                if WikiTools then
+                    gemini_payload.tools = WikiTools.getToolSchemas("gemini")
+                end
+                body = json.encode(gemini_payload)
             elseif self:isAnthropic(ai.provider, config.endpoint) then
+                protocol = "anthropic"
                 local model = resolved_model or "claude-sonnet-5"
                 url = config.endpoint or "https://api.anthropic.com/v1/messages"
                 headers = {
@@ -528,7 +554,8 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                     headers["X-Title"] = "KOReader X-Ray"
                 end
                 
-                local system_instruction_text = self:getSystemInstructionText() .. " You MUST output strictly valid JSON, starting with '{'."
+                local base_sys = custom_system_prompt or self:getSystemInstructionText()
+                local system_instruction_text = base_sys .. " You MUST output strictly valid JSON, starting with '{'."
                 
                 local claude_messages = {
                     { role = "user", content = prompt }
@@ -544,7 +571,10 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                 local current_effort = self.settings and self.settings.reasoning_effort
                 local is_reasoning = self.settings and self.settings[ai.provider .. "_is_reasoning"]
                 configure_claude_payload(req_body, model, current_effort, is_reasoning, function(msg) self:log(msg) end)
-                if is_openrouter then
+                if WikiTools then
+                    req_body.tools = WikiTools.getToolSchemas("anthropic")
+                end
+                if is_openrouter or (prefer_stream and (ai.provider == "custom1" or ai.provider == "custom2")) then
                     req_body.stream = true
                     headers["Accept"] = "text/event-stream"
                     stream_format = "anthropic"
@@ -552,10 +582,11 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                 
                 body = json.encode(req_body)
             else
+                protocol = "openai"
                 local model = resolved_model or "gpt-6-luna"
                 url = config.endpoint or "https://api.openai.com/v1/chat/completions"
                 headers = { ["Content-Type"] = "application/json", ["Authorization"] = "Bearer " .. config.api_key }
-                local system_instruction_text = self:getSystemInstructionText()
+                local system_instruction_text = custom_system_prompt or self:getSystemInstructionText()
                 local is_openai_reasoning = is_openai_reasoning_model(model)
                 if is_openai_reasoning then
                     system_instruction_text = system_instruction_text .. " You MUST output strictly valid JSON, starting with '{'."
@@ -609,9 +640,12 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                 end
                 
                 if ai.provider == "custom1" or ai.provider == "custom2" then
-                    if (config.endpoint or ""):find("openrouter.ai", 1, true) then
+                    local is_or = (config.endpoint or ""):find("openrouter.ai", 1, true)
+                    if is_or then
                         headers["HTTP-Referer"]      = "https://github.com/koreader/koreader-xray-plugin"
                         headers["X-Title"] = "KOReader X-Ray"
+                    end
+                    if is_or or prefer_stream then
                         headers["Accept"] = "text/event-stream"
                         req_body.stream = true
                         stream_format = "openai"
@@ -624,6 +658,13 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                     end
                 end
                 
+                if WikiTools then
+                    req_body.tools = WikiTools.getToolSchemas("openai")
+                    req_body.tool_choice = "auto"
+                    -- Drop response_format=json_object during tool-calling turns so providers
+                    -- do not reject or suppress tool_calls; final JSON is enforced by system prompt.
+                    req_body.response_format = nil
+                end
                 body = json.encode(req_body)
             end
             self:applyExtraHeaders(headers, config)
@@ -634,6 +675,7 @@ function AIHelper:buildComprehensiveRequest(title, author, context, prompt_overr
                 provider = ai.provider,
                 model = resolved_model or ai.model,
                 stream_format = stream_format,
+                protocol = protocol or "openai",
             })
         end
     end
@@ -669,6 +711,12 @@ function AIHelper:_clearAsyncChildState(pid)
         self._async_child_uses_process_group = nil
         self._async_result_file = nil
     end
+    if self._concurrent_children and pid and self._concurrent_children[pid] then
+        self._concurrent_children[pid] = nil
+        if not next(self._concurrent_children) then
+            self._concurrent_children = nil
+        end
+    end
 end
 
 function AIHelper:_isAsyncChildDone(pid)
@@ -689,7 +737,10 @@ end
 -- Reap a completed child without touching a newer request that may have
 -- replaced it.
 function AIHelper:_reapAsyncChild(pid)
-    if not pid or self._async_child_pid ~= pid then return false end
+    if not pid then return false end
+    local is_tracked = (self._async_child_pid == pid)
+        or (self._concurrent_children and self._concurrent_children[pid] ~= nil)
+    if not is_tracked then return false end
 
     if self:_isAsyncChildDone(pid) then
         self:_clearAsyncChildState(pid)
@@ -757,6 +808,10 @@ function AIHelper:normalizeOpenRouterStream(response_text, stream_format)
     end
 
     local content = {}
+    local openai_tool_calls = {} -- keyed by 0-based index
+    local openai_tool_order = {}
+    local anthropic_tool_blocks = {} -- keyed by content block index
+    local anthropic_tool_order = {}
     local stream_complete = false
     local finish_reason = "stop"
 
@@ -790,24 +845,60 @@ function AIHelper:normalizeOpenRouterStream(response_text, stream_format)
                 if delta and type(delta.content) == "string" then
                     table.insert(content, delta.content)
                 end
+                if delta and type(delta.tool_calls) == "table" then
+                    for _, tc in ipairs(delta.tool_calls) do
+                        local idx = tonumber(tc.index) or #openai_tool_order
+                        if not openai_tool_calls[idx] then
+                            openai_tool_calls[idx] = {
+                                id = tc.id or ("call_" .. tostring(idx + 1)),
+                                type = tc.type or "function",
+                                ["function"] = { name = "", arguments = "" },
+                            }
+                            table.insert(openai_tool_order, idx)
+                        end
+                        local cur = openai_tool_calls[idx]
+                        if type(tc.id) == "string" and tc.id ~= "" then cur.id = tc.id end
+                        if type(tc["function"]) == "table" then
+                            if type(tc["function"].name) == "string" and tc["function"].name ~= "" then
+                                cur["function"].name = cur["function"].name .. tc["function"].name
+                            end
+                            if type(tc["function"].arguments) == "string" and tc["function"].arguments ~= "" then
+                                cur["function"].arguments = cur["function"].arguments .. tc["function"].arguments
+                            end
+                        end
+                    end
+                end
                 if choice then
                     if choice.finish_reason == "error" then
                         return nil, "OpenRouter stream failed"
-                    elseif choice.finish_reason == "stop" or choice.finish_reason == "length" then
+                    elseif choice.finish_reason == "stop" or choice.finish_reason == "length"
+                        or choice.finish_reason == "tool_calls" or choice.finish_reason == "function_call" then
                         finish_reason = choice.finish_reason
                         stream_complete = true
                     end
                 end
             else
-                if event.type == "content_block_start"
-                    and event.content_block
-                    and type(event.content_block.text) == "string" then
-                    table.insert(content, event.content_block.text)
-                elseif event.type == "content_block_delta"
-                    and event.delta
-                    and event.delta.type == "text_delta"
-                    and type(event.delta.text) == "string" then
-                    table.insert(content, event.delta.text)
+                if event.type == "content_block_start" and type(event.content_block) == "table" then
+                    if event.content_block.type == "tool_use" then
+                        local idx = tonumber(event.index) or #anthropic_tool_order
+                        anthropic_tool_blocks[idx] = {
+                            id = event.content_block.id or ("toolu_" .. tostring(idx + 1)),
+                            name = event.content_block.name or "",
+                            input_json = "",
+                        }
+                        table.insert(anthropic_tool_order, idx)
+                    elseif type(event.content_block.text) == "string" then
+                        table.insert(content, event.content_block.text)
+                    end
+                elseif event.type == "content_block_delta" and type(event.delta) == "table" then
+                    if event.delta.type == "text_delta" and type(event.delta.text) == "string" then
+                        table.insert(content, event.delta.text)
+                    elseif event.delta.type == "input_json_delta" and type(event.delta.partial_json) == "string" then
+                        local idx = tonumber(event.index) or (anthropic_tool_order[#anthropic_tool_order] or 0)
+                        if anthropic_tool_blocks[idx] then
+                            anthropic_tool_blocks[idx].input_json = anthropic_tool_blocks[idx].input_json .. event.delta.partial_json
+                        end
+                    end
                 elseif event.type == "message_stop" then
                     stream_complete = true
                 elseif event.type == "error" then
@@ -822,33 +913,258 @@ function AIHelper:normalizeOpenRouterStream(response_text, stream_format)
     end
 
     local text = table.concat(content)
-    if text == "" then
+    if stream_format == "anthropic" then
+        local blocks = {}
+        if text ~= "" then
+            table.insert(blocks, { type = "text", text = text })
+        end
+        for _, idx in ipairs(anthropic_tool_order) do
+            local tb = anthropic_tool_blocks[idx]
+            if tb and tb.name ~= "" then
+                local ok_in, parsed_in = pcall(json.decode, tb.input_json ~= "" and tb.input_json or "{}")
+                table.insert(blocks, {
+                    type = "tool_use",
+                    id = tb.id,
+                    name = tb.name,
+                    input = (ok_in and type(parsed_in) == "table") and parsed_in or {},
+                })
+            end
+        end
+        if #blocks == 0 then
+            return nil, "OpenRouter stream returned no text"
+        end
+        return json.encode({
+            stop_reason = (#anthropic_tool_order > 0) and "tool_use" or "end_turn",
+            content = blocks,
+        })
+    end
+
+    local assembled_calls = {}
+    for _, idx in ipairs(openai_tool_order) do
+        local tc = openai_tool_calls[idx]
+        if tc and tc["function"] and tc["function"].name ~= "" then
+            table.insert(assembled_calls, tc)
+        end
+    end
+
+    if text == "" and #assembled_calls == 0 then
         return nil, "OpenRouter stream returned no text"
     end
 
-    if stream_format == "anthropic" then
-        return json.encode({
-            content = {{ type = "text", text = text }},
-        })
-    end
-    self:log(string.format("AIHelper: Stream finished (finish_reason=%s, %d chars)", tostring(finish_reason), #text))
+    self:log(string.format("AIHelper: Stream finished (finish_reason=%s, %d chars, %d tool_calls)",
+        tostring(finish_reason), #text, #assembled_calls))
+    local msg = { role = "assistant" }
+    if text ~= "" then msg.content = text end
+    if #assembled_calls > 0 then msg.tool_calls = assembled_calls end
     return json.encode({
         choices = {{
-            finish_reason = finish_reason,
-            message = { role = "assistant", content = text },
+            finish_reason = (#assembled_calls > 0) and "tool_calls" or finish_reason,
+            message = msg,
         }},
     })
 end
 
--- Fork a child process to perform the HTTP request. Returns true if started.
-function AIHelper:makeRequestAsync(request_params, result_file)
-    if self._async_child_pid and not self:_reapAsyncChild(self._async_child_pid) then
+-- Extract normalized tool calls from a decoded API response (OpenAI, Anthropic, Gemini, or JSON fallback)
+function AIHelper:extractToolCallsFromResponse(parsed, protocol)
+    if type(parsed) ~= "table" then return nil end
+    local calls = {}
+
+    -- 1. OpenAI / DeepSeek / OpenRouter native tool_calls
+    if parsed.choices and parsed.choices[1] and type(parsed.choices[1].message) == "table" then
+        local msg = parsed.choices[1].message
+        if type(msg.tool_calls) == "table" and #msg.tool_calls > 0 then
+            for i, tc in ipairs(msg.tool_calls) do
+                if type(tc) == "table" and type(tc["function"]) == "table" and tc["function"].name then
+                    local raw_args = tc["function"].arguments
+                    local args = {}
+                    if type(raw_args) == "table" then
+                        args = raw_args
+                    elseif type(raw_args) == "string" and raw_args ~= "" then
+                        local ok_a, dec_a = pcall(json.decode, raw_args)
+                        if ok_a and type(dec_a) == "table" then args = dec_a end
+                    end
+                    table.insert(calls, {
+                        id = tc.id or ("call_" .. tostring(i)),
+                        name = tc["function"].name,
+                        arguments = args,
+                        raw_arguments = type(raw_args) == "string" and raw_args or json.encode(args),
+                    })
+                end
+            end
+            if #calls > 0 then return calls, "native" end
+        end
+    end
+
+    -- 2. Anthropic native tool_use blocks
+    if type(parsed.content) == "table" then
+        for i, block in ipairs(parsed.content) do
+            if type(block) == "table" and block.type == "tool_use" and block.name then
+                table.insert(calls, {
+                    id = block.id or ("toolu_" .. tostring(i)),
+                    name = block.name,
+                    arguments = type(block.input) == "table" and block.input or {},
+                })
+            end
+        end
+        if #calls > 0 then return calls, "native" end
+    end
+
+    -- 3. Gemini native functionCall parts
+    if parsed.candidates and parsed.candidates[1] and parsed.candidates[1].content
+        and type(parsed.candidates[1].content.parts) == "table" then
+        for i, part in ipairs(parsed.candidates[1].content.parts) do
+            if type(part) == "table" and type(part.functionCall) == "table" and part.functionCall.name then
+                table.insert(calls, {
+                    id = "gem_" .. tostring(i),
+                    name = part.functionCall.name,
+                    arguments = type(part.functionCall.args) == "table" and part.functionCall.args or {},
+                })
+            end
+        end
+        if #calls > 0 then return calls, "native" end
+    end
+
+    -- 4. Pure-JSON action fallback (for relays that do not support native tools)
+    local text_body = nil
+    if parsed.choices and parsed.choices[1] and type(parsed.choices[1].message) == "table" then
+        text_body = parsed.choices[1].message.content
+    elseif type(parsed.content) == "table" then
+        for _, b in ipairs(parsed.content) do
+            if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
+                text_body = b.text; break
+            end
+        end
+    elseif parsed.candidates and parsed.candidates[1] and parsed.candidates[1].content then
+        for _, p in ipairs(parsed.candidates[1].content.parts or {}) do
+            if type(p) == "table" and type(p.text) == "string" and not p.thought then
+                text_body = (text_body or "") .. p.text
+            end
+        end
+    end
+    if type(text_body) == "string" and text_body:find("tool_calls", 1, true) then
+        local first_brace = text_body:find("{", 1, true)
+        if first_brace then
+            local ok_j, obj = pcall(json.decode, text_body:sub(first_brace))
+            if ok_j and type(obj) == "table" and type(obj.tool_calls) == "table" and #obj.tool_calls > 0 then
+                for i, tc in ipairs(obj.tool_calls) do
+                    if type(tc) == "table" and tc.name then
+                        table.insert(calls, {
+                            id = tc.id or ("json_call_" .. tostring(i)),
+                            name = tc.name,
+                            arguments = type(tc.arguments) == "table" and tc.arguments or {},
+                        })
+                    end
+                end
+                if #calls > 0 then return calls, "json_fallback" end
+            end
+        end
+    end
+
+    return nil
+end
+
+-- Append assistant tool calls + local tool results to the next-turn request payload
+function AIHelper:appendToolTurnToRequestBody(body_tbl, protocol, parsed, tool_calls, tool_results, mode, force_final)
+    if type(body_tbl) ~= "table" then return body_tbl end
+    local proto = protocol or "openai"
+    local final_nudge = "\n\nYou now have all needed Wiki information. Do NOT call any more tools; output the final strict JSON analysis object directly."
+
+    if mode == "json_fallback" then
+        local summary_lines = {}
+        for i, tc in ipairs(tool_calls) do
+            table.insert(summary_lines, string.format("[TOOL RESULT: %s]\n%s", tostring(tc.name), tostring(tool_results[i] or "")))
+        end
+        local combined = table.concat(summary_lines, "\n\n") .. (force_final and final_nudge or "")
+        if proto == "gemini" then
+            body_tbl.contents = body_tbl.contents or {}
+            table.insert(body_tbl.contents, { role = "model", parts = {{ text = "Requested Wiki tools." }} })
+            table.insert(body_tbl.contents, { role = "user", parts = {{ text = combined }} })
+            if force_final then body_tbl.tools = nil end
+        else
+            body_tbl.messages = body_tbl.messages or {}
+            table.insert(body_tbl.messages, { role = "assistant", content = "Requested Wiki tools." })
+            table.insert(body_tbl.messages, { role = "user", content = combined })
+            if force_final then body_tbl.tools = nil; body_tbl.tool_choice = nil end
+        end
+        return body_tbl
+    end
+
+    if proto == "anthropic" then
+        body_tbl.messages = body_tbl.messages or {}
+        table.insert(body_tbl.messages, {
+            role = "assistant",
+            content = (type(parsed) == "table" and type(parsed.content) == "table") and parsed.content or {},
+        })
+        local result_blocks = {}
+        for i, tc in ipairs(tool_calls) do
+            table.insert(result_blocks, {
+                type = "tool_result",
+                tool_use_id = tc.id,
+                content = tostring(tool_results[i] or ""),
+            })
+        end
+        if force_final then
+            table.insert(result_blocks, { type = "text", text = final_nudge })
+            body_tbl.tools = nil
+        end
+        table.insert(body_tbl.messages, { role = "user", content = result_blocks })
+    elseif proto == "gemini" then
+        body_tbl.contents = body_tbl.contents or {}
+        if parsed and parsed.candidates and parsed.candidates[1] and parsed.candidates[1].content then
+            table.insert(body_tbl.contents, parsed.candidates[1].content)
+        end
+        local resp_parts = {}
+        for i, tc in ipairs(tool_calls) do
+            table.insert(resp_parts, {
+                functionResponse = {
+                    name = tc.name,
+                    response = { result = tostring(tool_results[i] or "") },
+                },
+            })
+        end
+        if force_final then
+            table.insert(resp_parts, { text = final_nudge })
+            body_tbl.tools = nil
+        end
+        table.insert(body_tbl.contents, { role = "user", parts = resp_parts })
+    else
+        -- OpenAI / DeepSeek / OpenRouter / Custom
+        body_tbl.messages = body_tbl.messages or {}
+        local assistant_msg = (parsed and parsed.choices and parsed.choices[1] and parsed.choices[1].message) or { role = "assistant" }
+        table.insert(body_tbl.messages, {
+            role = "assistant",
+            content = assistant_msg.content,
+            tool_calls = assistant_msg.tool_calls,
+        })
+        for i, tc in ipairs(tool_calls) do
+            table.insert(body_tbl.messages, {
+                role = "tool",
+                tool_call_id = tc.id,
+                content = tostring(tool_results[i] or ""),
+            })
+        end
+        if force_final then
+            table.insert(body_tbl.messages, { role = "user", content = final_nudge })
+            body_tbl.tools = nil
+            body_tbl.tool_choice = nil
+        end
+    end
+
+    return body_tbl
+end
+
+-- Fork a child process to perform the HTTP request (optionally running a multi-turn Tool-Calling loop).
+-- Pass tool_opts = { concurrent = true, ... } to allow multiple parallel child processes.
+function AIHelper:makeRequestAsync(request_params, result_file, tool_opts)
+    local is_concurrent = type(tool_opts) == "table" and tool_opts.concurrent == true
+    if not is_concurrent and self._async_child_pid and not self:_reapAsyncChild(self._async_child_pid) then
         self:log("AIHelper: Cannot start async request while PID " .. tostring(self._async_child_pid) .. " is still active")
         return nil, "error_busy", "Another AI request is already in progress. Please wait for it to finish."
     end
 
     if result_file then
         pcall(function() os.remove(result_file) end)
+        pcall(function() os.remove(result_file .. ".progress") end)
     end
 
     local ffiutil = getFFIUtil()
@@ -880,135 +1196,181 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                 end
             end
 
+            local has_tool_loop = type(tool_opts) == "table" and type(tool_opts.executor) == "function"
+            local max_tool_turns = (has_tool_loop and tonumber(tool_opts.max_turns)) or 8
             local result_written = false
             local failures = {}
             for i, req in ipairs(requests) do
-                self:log(string.format("AIHelper Child: Sending request %d/%d to %s (%s)", i, #requests, req.provider, req.model or "default"))
-                write_progress(string.format("Request %d/%d → %s", i, #requests, req.provider))
-                
                 local ok, code, response_headers, status, response_text, code_num
-                local attempts = 0
-                local max_attempts = 2
+                local total_turns = has_tool_loop and max_tool_turns or 1
+                local active_body = req.body or ""
+                local active_stream_format = req.stream_format
 
-                while attempts < max_attempts do
-                    attempts = attempts + 1
-                    local response_body = {}
-                    local received, reported = 0, 0
-                    local body_sink = socketutil_req.table_sink(response_body)
-                    local request = {
-                        url = req.url,
-                        method = "POST",
-                        headers = req.headers or {},
-                        source = ltn12_req.source.string(req.body or ""),
-                        sink = function(chunk, err)
-                            if chunk then
-                                received = received + #chunk
-                                if received - reported >= 8192 then
-                                    reported = received
-                                    write_progress(string.format("Receiving %s · %.1f KB", req.provider, received / 1024))
-                                end
-                            end
-                            return body_sink(chunk, err)
-                        end,
-                    }
-                    ok, code, response_headers, status = http_req.request(request)
-                    response_text = table.concat(response_body)
-                    response_body = nil
-                    code_num = tonumber(code)
+                for turn = 1, total_turns do
+                    local turn_tag = has_tool_loop and string.format(" [Turn %d/%d]", turn, total_turns) or ""
+                    self:log(string.format("AIHelper Child: Sending request %d/%d%s to %s (%s)", i, #requests, turn_tag, req.provider, req.model or "default"))
+                    write_progress(string.format("Request %d/%d%s → %s", i, #requests, turn_tag, req.provider))
 
-                    -- 502/504 are gateway timeouts as well, and are usually transient
-                    if (code_num == 502 or code_num == 504) and attempts < max_attempts then
-                        -- The gateway gave up while the model was still generating (long analyses).
-                        -- Streaming keeps bytes flowing so the proxy read timeout never fires.
-                        local body_ok, body_tbl = pcall(json_req.decode, req.body or "")
-                        if body_ok and type(body_tbl) == "table" then
-                            body_tbl.stream = true
-                            -- The first attempt died mid-generation, so give the model more room to
-                            -- finish a long JSON answer in one streamed response.
-                            local budget = tonumber(body_tbl.max_completion_tokens) or tonumber(body_tbl.max_tokens) or 0
-                            if budget < 32768 then
-                                if body_tbl.max_completion_tokens then
-                                    body_tbl.max_completion_tokens = 32768
-                                else
-                                    body_tbl.max_tokens = 32768
-                                end
-                            end
-                            req.body = json_req.encode(body_tbl)
-                            req.stream_format = "openai"
-                            write_progress(string.format("Gateway timeout (%d) · retrying %s with streaming", code_num, req.provider))
-                            self:log(string.format("AIHelper Child: %d gateway timeout — retrying %s with streaming", code_num, req.provider))
-                        else
-                            self:log(string.format("AIHelper Child: %d gateway error — retrying in 2s...", code_num))
-                            socket.sleep(2)
-                        end
-                    elseif code_num == 503 and attempts < max_attempts then
-                        self:log("AIHelper Child: 503 Service Overloaded — retrying in 2s...")
-                        socket.sleep(2)
-                    else
-                        break
-                    end
-                end
-
-                -- Mirror the content-length completeness check from makeRequest (lines 167-170)
-                if response_headers and response_headers["content-length"] then
-                    local clen = tonumber(response_headers["content-length"])
-                    if clen and #response_text < clen then
-                        self:log(string.format(
-                            "AIHelper Child: Incomplete response from %s — got %d bytes, expected %d. Treating as failure.",
-                            req.provider, #response_text, clen))
-                        code_num = nil -- prevents falling into the code_num==200 block below
-                    end
-                end
-
-                -- Streaming is only requested for endpoints that understand it, but a relay may
-                -- still answer with a plain JSON body; only try to unwrap real SSE payloads.
-                local looks_streamed = response_text ~= nil
-                    and (response_text:find("^%s*data:") ~= nil or response_text:find("^%s*event:") ~= nil)
-                if code_num == 200 and req.stream_format and looks_streamed then
-                    local normalized, stream_error = self:normalizeOpenRouterStream(response_text, req.stream_format)
-                    if normalized then
-                        response_text = normalized
-                    else
-                        code = 502
-                        code_num = 502
-                        response_text = json.encode({
-                            error = { message = stream_error },
-                        })
-                    end
-                end
-
-                self:log("AIHelper Child: Request finished with code " .. tostring(code))
-                write_progress("Response received · parsing")
-
-                -- Add pacing after transient failures to avoid "cascading" quota/load issues on fallback
-                if code_num == 429 or code_num == 503 then
-                    self:log("AIHelper Child: Transient error " .. tostring(code_num) .. " — pacing fallback (2s)")
-                    socket.sleep(2)
-                end
-
-                if code_num == 400 and response_text and response_text:find("thinking%.type%.enabled") then
-                    self:log("AIHelper Child: Anthropic rejected thinking.type.enabled — retrying with adaptive thinking format")
-                    local json_req = require("json")
-                    local s, body_tbl = pcall(json_req.decode, req.body or "")
-                    if s and type(body_tbl) == "table" then
-                        local effort = self.settings and self.settings.reasoning_effort or "medium"
-                        body_tbl.thinking = { type = "adaptive" }
-                        body_tbl.output_config = { effort = effort }
-                        body_tbl.max_tokens = math.max(body_tbl.max_tokens or 8192, 16000)
-                        local new_body = json_req.encode(body_tbl)
-                        local retry_body = {}
-                        local retry_request = {
+                    local attempts = 0
+                    local max_attempts = 2
+                    while attempts < max_attempts do
+                        attempts = attempts + 1
+                        local response_body = {}
+                        local received, reported = 0, 0
+                        local body_sink = socketutil_req.table_sink(response_body)
+                        local request = {
                             url = req.url,
                             method = "POST",
                             headers = req.headers or {},
-                            source = ltn12_req.source.string(new_body),
-                            sink = socketutil_req.table_sink(retry_body)
+                            source = ltn12_req.source.string(active_body),
+                            sink = function(chunk, err)
+                                if chunk then
+                                    received = received + #chunk
+                                    if received - reported >= 8192 then
+                                        reported = received
+                                        write_progress(string.format("Receiving %s%s · %.1f KB", req.provider, turn_tag, received / 1024))
+                                    end
+                                end
+                                return body_sink(chunk, err)
+                            end,
                         }
-                        ok, code, response_headers, status = http_req.request(retry_request)
-                        response_text = table.concat(retry_body)
-                        retry_body = nil
+                        ok, code, response_headers, status = http_req.request(request)
+                        response_text = table.concat(response_body)
+                        response_body = nil
                         code_num = tonumber(code)
-                        self:log("AIHelper Child: Anthropic retry finished with code " .. tostring(code))
+
+                        -- 502/504 are gateway timeouts as well, and are usually transient
+                        if (code_num == 502 or code_num == 504) and attempts < max_attempts then
+                            local body_ok, body_tbl = pcall(json_req.decode, active_body)
+                            if body_ok and type(body_tbl) == "table" then
+                                body_tbl.stream = true
+                                local budget = tonumber(body_tbl.max_completion_tokens) or tonumber(body_tbl.max_tokens) or 0
+                                if budget < 32768 then
+                                    if body_tbl.max_completion_tokens then
+                                        body_tbl.max_completion_tokens = 32768
+                                    else
+                                        body_tbl.max_tokens = 32768
+                                    end
+                                end
+                                active_body = json_req.encode(body_tbl)
+                                active_stream_format = (req.protocol == "anthropic") and "anthropic" or "openai"
+                                write_progress(string.format("Gateway timeout (%d) · retrying %s with streaming", code_num, req.provider))
+                                self:log(string.format("AIHelper Child: %d gateway timeout — retrying %s with streaming", code_num, req.provider))
+                            else
+                                self:log(string.format("AIHelper Child: %d gateway error — retrying in 2s...", code_num))
+                                socket.sleep(2)
+                            end
+                        elseif code_num == 400 and has_tool_loop and attempts < max_attempts
+                            and response_text and (response_text:lower():find("tool", 1, true) or response_text:lower():find("function", 1, true)) then
+                            -- Automatic fallback if a custom relay rejects native `tools` parameter
+                            local body_ok, body_tbl = pcall(json_req.decode, active_body)
+                            if body_ok and type(body_tbl) == "table" and body_tbl.tools then
+                                body_tbl.tools = nil
+                                body_tbl.tool_choice = nil
+                                active_body = json_req.encode(body_tbl)
+                                self:log("AIHelper Child: Relay rejected native tools (400) — retrying with JSON action fallback")
+                            else
+                                break
+                            end
+                        elseif code_num == 503 and attempts < max_attempts then
+                            self:log("AIHelper Child: 503 Service Overloaded — retrying in 2s...")
+                            socket.sleep(2)
+                        else
+                            break
+                        end
+                    end
+
+                    -- Mirror the content-length completeness check from makeRequest
+                    if response_headers and response_headers["content-length"] then
+                        local clen = tonumber(response_headers["content-length"])
+                        if clen and #response_text < clen then
+                            self:log(string.format(
+                                "AIHelper Child: Incomplete response from %s — got %d bytes, expected %d. Treating as failure.",
+                                req.provider, #response_text, clen))
+                            code_num = nil
+                        end
+                    end
+
+                    -- Unwrap SSE payloads (including streamed tool_calls / tool_use blocks)
+                    local looks_streamed = response_text ~= nil
+                        and (response_text:find("^%s*data:") ~= nil or response_text:find("^%s*event:") ~= nil)
+                    if code_num == 200 and active_stream_format and looks_streamed then
+                        local normalized, stream_error = self:normalizeOpenRouterStream(response_text, active_stream_format)
+                        if normalized then
+                            response_text = normalized
+                        else
+                            code = 502
+                            code_num = 502
+                            response_text = json.encode({ error = { message = stream_error } })
+                        end
+                    end
+
+                    self:log(string.format("AIHelper Child: Request%s finished with code %s", turn_tag, tostring(code)))
+                    write_progress("Response received · parsing")
+
+                    if code_num == 429 or code_num == 503 then
+                        self:log("AIHelper Child: Transient error " .. tostring(code_num) .. " — pacing fallback (2s)")
+                        socket.sleep(2)
+                    end
+
+                    if code_num == 400 and response_text and response_text:find("thinking%.type%.enabled") then
+                        self:log("AIHelper Child: Anthropic rejected thinking.type.enabled — retrying with adaptive thinking format")
+                        local s, body_tbl = pcall(json_req.decode, active_body)
+                        if s and type(body_tbl) == "table" then
+                            local effort = self.settings and self.settings.reasoning_effort or "medium"
+                            body_tbl.thinking = { type = "adaptive" }
+                            body_tbl.output_config = { effort = effort }
+                            body_tbl.max_tokens = math.max(body_tbl.max_tokens or 8192, 16000)
+                            active_body = json_req.encode(body_tbl)
+                            local retry_body = {}
+                            local retry_request = {
+                                url = req.url,
+                                method = "POST",
+                                headers = req.headers or {},
+                                source = ltn12_req.source.string(active_body),
+                                sink = socketutil_req.table_sink(retry_body)
+                            }
+                            ok, code, response_headers, status = http_req.request(retry_request)
+                            response_text = table.concat(retry_body)
+                            retry_body = nil
+                            code_num = tonumber(code)
+                            self:log("AIHelper Child: Anthropic retry finished with code " .. tostring(code))
+                        end
+                    end
+
+                    -- Multi-turn Tool-Calling dispatch inside the child process
+                    if has_tool_loop and code_num == 200 and turn < total_turns then
+                        local dec_ok, parsed_turn = pcall(json_req.decode, response_text)
+                        local tool_calls, call_mode = nil, nil
+                        if dec_ok then
+                            tool_calls, call_mode = self:extractToolCallsFromResponse(parsed_turn, req.protocol)
+                        end
+                        if tool_calls and #tool_calls > 0 then
+                            local tool_results = {}
+                            local call_labels = {}
+                            for _, tc in ipairs(tool_calls) do
+                                table.insert(call_labels, tostring(tc.name))
+                                local exec_ok, exec_res = pcall(tool_opts.executor, tc.name, tc.arguments)
+                                table.insert(tool_results, exec_ok and tostring(exec_res or "") or ("Tool error: " .. tostring(exec_res)))
+                            end
+                            local label_str = table.concat(call_labels, ", ")
+                            self:log(string.format("AIHelper Child: Tool Turn %d/%d executed [%s]", turn, total_turns, label_str))
+                            write_progress(string.format("Wiki Tool %d/%d · %s", turn, total_turns, label_str))
+
+                            local b_ok, body_tbl = pcall(json_req.decode, active_body)
+                            if b_ok and type(body_tbl) == "table" then
+                                local force_final = (turn == total_turns - 1)
+                                self:appendToolTurnToRequestBody(body_tbl, req.protocol, parsed_turn, tool_calls, tool_results, call_mode, force_final)
+                                active_body = json_req.encode(body_tbl)
+                            else
+                                break
+                            end
+                        else
+                            -- Final non-tool answer received
+                            break
+                        end
+                    else
+                        break
                     end
                 end
 
@@ -1255,9 +1617,17 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                     process_ffi.C.close(read_fd)
                 end)
             end
-            self._async_child_pid = pid
-            self._async_child_uses_process_group = true
-            self._async_result_file = result_file
+            if is_concurrent then
+                self._concurrent_children = self._concurrent_children or {}
+                self._concurrent_children[pid] = {
+                    uses_process_group = true,
+                    result_file = result_file,
+                }
+            else
+                self._async_child_pid = pid
+                self._async_child_uses_process_group = true
+                self._async_result_file = result_file
+            end
             return pid
         end
     end
@@ -1285,9 +1655,17 @@ function AIHelper:makeRequestAsync(request_params, result_file)
             return true -- unreachable
         elseif pid and pid > 0 then
             self:log("AIHelper: Manual fork started PID " .. tostring(pid))
-            self._async_child_pid = pid
-            self._async_child_uses_process_group = false
-            self._async_result_file = result_file
+            if is_concurrent then
+                self._concurrent_children = self._concurrent_children or {}
+                self._concurrent_children[pid] = {
+                    uses_process_group = false,
+                    result_file = result_file,
+                }
+            else
+                self._async_child_pid = pid
+                self._async_child_uses_process_group = false
+                self._async_result_file = result_file
+            end
             return pid
         end
     end
@@ -1301,10 +1679,12 @@ end
 --   book_data table (success)
 --   false, error_code, error_msg (failed)
 function AIHelper:checkAsyncResult(result_file, expected_pid)
+    local concurrent_entry = expected_pid and self._concurrent_children and self._concurrent_children[expected_pid]
     if expected_pid then
-        local owns_expected_request = self._async_child_pid == expected_pid
+        local owns_concurrent = concurrent_entry ~= nil and concurrent_entry.result_file == result_file
+        local owns_single = self._async_child_pid == expected_pid
             and self._async_result_file == result_file
-        if not owns_expected_request then
+        if not owns_concurrent and not owns_single then
             self:log("AIHelper: Ignoring stale async result poll for PID " .. tostring(expected_pid))
             return false, "error_stale", "Async result belongs to a different request"
         end
@@ -1316,12 +1696,19 @@ function AIHelper:checkAsyncResult(result_file, expected_pid)
     local content = f:read("*a")
     f:close()
     os.remove(result_file)
+    pcall(function() os.remove(result_file .. ".progress") end)
 
     -- Reap only the child that owns this result. A stale poll from an older
     -- request must never clear the PID of a newer request.
-    local tracked_pid = self._async_child_pid
-    local owns_result = not self._async_result_file or self._async_result_file == result_file
-    if tracked_pid and owns_result and (not expected_pid or expected_pid == tracked_pid) then
+    local tracked_pid = nil
+    if concurrent_entry and concurrent_entry.result_file == result_file then
+        tracked_pid = expected_pid
+    elseif self._async_child_pid
+        and (not self._async_result_file or self._async_result_file == result_file)
+        and (not expected_pid or expected_pid == self._async_child_pid) then
+        tracked_pid = self._async_child_pid
+    end
+    if tracked_pid then
         if not self:_reapAsyncChild(tracked_pid) then
             self:_clearAsyncChildState(tracked_pid)
             if not self:_scheduleAsyncChildReap(tracked_pid) then
@@ -1445,36 +1832,58 @@ function AIHelper:checkAsyncResult(result_file, expected_pid)
 end
 
 function AIHelper:cancelAsyncChild(expected_pid)
-    local pid = self._async_child_pid
-    if not pid then return false end
-    if expected_pid and expected_pid ~= pid then
-        self:log("AIHelper: Refusing to cancel stale PID " .. tostring(expected_pid) .. "; active PID is " .. tostring(pid))
-        return false
+    local function cancelOne(pid, uses_group, result_file)
+        self:log("AIHelper: Cancelling async child process PID " .. tostring(pid))
+        local termination_requested = self:_terminateAsyncProcess(pid, uses_group)
+        if not termination_requested and not self:_reapAsyncChild(pid) then
+            self:log("AIHelper: Failed to terminate async child PID " .. tostring(pid))
+            return false
+        end
+        self:_clearAsyncChildState(pid)
+        if result_file then
+            pcall(function() os.remove(result_file) end)
+            pcall(function() os.remove(result_file .. ".progress") end)
+        end
+        if not self:_isAsyncChildDone(pid) and not self:_scheduleAsyncChildReap(pid) then
+            self:log("AIHelper: Could not schedule collection of cancelled child PID " .. tostring(pid))
+        end
+        return true
     end
 
-    self:log("AIHelper: Cancelling async child process PID " .. tostring(pid))
-    local result_file = self._async_result_file
-    -- Signal the process group without first calling a helper that may reap
-    -- the child. Also signal the PID in case cancellation happens before the
-    -- child creates its process group.
-    local termination_requested = self:_terminateAsyncProcess(
-        pid,
-        self._async_child_uses_process_group
-    )
-
-    if not termination_requested and not self:_reapAsyncChild(pid) then
-        self:log("AIHelper: Failed to terminate async child PID " .. tostring(pid))
-        return false
+    -- Targeted cancel for a specific PID (checks concurrent pool first, then single-slot child)
+    if expected_pid then
+        local c_entry = self._concurrent_children and self._concurrent_children[expected_pid]
+        if c_entry then
+            return cancelOne(expected_pid, c_entry.uses_process_group, c_entry.result_file)
+        end
+        local pid = self._async_child_pid
+        if not pid then return false end
+        if expected_pid ~= pid then
+            self:log("AIHelper: Refusing to cancel stale PID " .. tostring(expected_pid) .. "; active PID is " .. tostring(pid))
+            return false
+        end
+        return cancelOne(pid, self._async_child_uses_process_group, self._async_result_file)
     end
 
-    self:_clearAsyncChildState(pid)
-    if result_file then
-        pcall(function() os.remove(result_file) end)
+    -- Global cancel: terminate single-slot child AND all active concurrent children
+    local cancelled_any = false
+    if self._async_child_pid then
+        if cancelOne(self._async_child_pid, self._async_child_uses_process_group, self._async_result_file) then
+            cancelled_any = true
+        end
     end
-    if not self:_isAsyncChildDone(pid) and not self:_scheduleAsyncChildReap(pid) then
-        self:log("AIHelper: Could not schedule collection of cancelled child PID " .. tostring(pid))
+    if self._concurrent_children then
+        local pids = {}
+        for cpid, entry in pairs(self._concurrent_children) do
+            table.insert(pids, { pid = cpid, uses_group = entry.uses_process_group, result_file = entry.result_file })
+        end
+        for _, item in ipairs(pids) do
+            if cancelOne(item.pid, item.uses_group, item.result_file) then
+                cancelled_any = true
+            end
+        end
     end
-    return true
+    return cancelled_any
 end
 
 function AIHelper:init(path)
@@ -1819,6 +2228,12 @@ function AIHelper:loadSettings()
     if not settings.default_book_mode  then settings.default_book_mode  = "auto"   end
     if not settings.terms_visibility   then settings.terms_visibility   = "always" end
     if settings.series_context_enabled == nil then settings.series_context_enabled = true end
+    -- LLM-Wiki engine defaults
+    if settings.llm_wiki_enabled == nil then settings.llm_wiki_enabled = true end
+    if settings.llm_wiki_secondary_ingest == nil then settings.llm_wiki_secondary_ingest = false end
+    if not settings.llm_wiki_chunk_chars or settings.llm_wiki_chunk_chars == 12000 then settings.llm_wiki_chunk_chars = 16000 end
+    if not settings.llm_wiki_lint_interval or settings.llm_wiki_lint_interval == 5 then settings.llm_wiki_lint_interval = 20 end
+    if not settings.llm_wiki_concurrency then settings.llm_wiki_concurrency = 3 end
     
     -- Migration to unified Primary and Secondary AI logic
     if type(settings.primary_ai) ~= "table" then
@@ -3220,6 +3635,75 @@ function AIHelper:buildBatchChapterDeltaPrompt(title, author, batch_chapters, ma
     prompt = prompt .. "\n\n" .. self:getTargetLanguageMandate()
     return self:sanitize_utf8(prompt)
 end
+
+local function replacePromptTokens(template, vars)
+    return (template:gsub("{{([A-Z0-9_]+)}}", function(key)
+        local v = vars[key]
+        if v == nil or v == "" then return "None" end
+        return tostring(v)
+    end))
+end
+
+function AIHelper:buildWikiBuildPrompt(title, author, ctx)
+    if not self.prompts then self:loadLanguage() end
+    ctx = ctx or {}
+    local en_prompts = require(plugin_path .. "prompts/en")
+    local template = (self.prompts and self.prompts.wiki_build_chunk) or (en_prompts and en_prompts.wiki_build_chunk)
+    local sys_template = (self.prompts and self.prompts.wiki_build_system) or (en_prompts and en_prompts.wiki_build_system)
+    if not template then
+        return nil, "no_prompt", "wiki_build_chunk prompt missing"
+    end
+
+    local chunk = ctx.chunk or {}
+    local overlap_ctx = ""
+    if chunk.overlap_prefix and chunk.overlap_prefix ~= "" then
+        overlap_ctx = "[PREVIOUS CONTEXT OVERLAP — FOR CONTINUITY ONLY, DO NOT RE-EXTRACT]:\n" .. chunk.overlap_prefix .. "\n\n[CURRENT CHUNK TEXT]:\n"
+    end
+
+    local prompt = replacePromptTokens(template, {
+        BOOK_TITLE = title or "Unknown",
+        BOOK_AUTHOR = author or "Unknown",
+        BOOK_TYPE = ctx.book_type or "auto",
+        WIKI_INDEX = ctx.index_markdown or "None",
+        RELEVANT_PAGES = ctx.relevant_pages_markdown or "None",
+        PREV_SUMMARY = ctx.prev_chunk_summary or "None",
+        READER_CORRECTIONS = ctx.reader_corrections or "None",
+        CHUNK_ID = chunk.chunk_id or "chunk_001",
+        CHUNK_TITLE = chunk.title or "Chunk",
+        START_PAGE = tostring(chunk.start_page or 1),
+        END_PAGE = tostring(chunk.end_page or chunk.start_page or 1),
+        OVERLAP_CONTEXT = overlap_ctx,
+        CHUNK_TEXT = chunk.text or "",
+    })
+    local sys_prompt = sys_template and self:sanitize_utf8(sys_template .. "\n\n" .. self:getTargetLanguageMandate()) or nil
+    return self:sanitize_utf8(prompt), nil, nil, sys_prompt
+end
+
+function AIHelper:buildWikiAnalyzePrompt(title, author, ctx)
+    if not self.prompts then self:loadLanguage() end
+    ctx = ctx or {}
+    local en_prompts = require(plugin_path .. "prompts/en")
+    local template = (self.prompts and self.prompts.wiki_analyze_xray) or (en_prompts and en_prompts.wiki_analyze_xray)
+    local sys_template = (self.prompts and self.prompts.wiki_analyze_system) or (en_prompts and en_prompts.wiki_analyze_system)
+    if not template then
+        return nil, "no_prompt", "wiki_analyze_xray prompt missing"
+    end
+
+    local prompt = replacePromptTokens(template, {
+        BOOK_TITLE = title or "Unknown",
+        BOOK_AUTHOR = author or "Unknown",
+        BOOK_TYPE = ctx.book_type or "auto",
+        SCOPE = ctx.scope or "all",
+        READER_CORRECTIONS = ctx.reader_corrections or "None",
+        WIKI_INDEX = ctx.index_markdown or "None",
+        WIKI_DOSSIER = ctx.dossier_markdown or "None",
+    })
+    local sys_prompt = sys_template and self:sanitize_utf8(sys_template .. "\n\n" .. self:getTargetLanguageMandate()) or nil
+    return self:sanitize_utf8(prompt), nil, nil, sys_prompt
+end
+
+AIHelper.buildWikiIngestPrompt = AIHelper.buildWikiBuildPrompt
+AIHelper.buildWikiSynthesisPrompt = AIHelper.buildWikiAnalyzePrompt
 
 -- Import API keys from a plain text file (e.g. xray_key.txt at storage root or settings dir)
 function AIHelper:importFromTextFile(interactive)

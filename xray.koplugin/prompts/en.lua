@@ -683,6 +683,107 @@ Return ONLY a JSON object with:
   "reasoning": "brief explanation (one sentence)"
 }]],
 
+    wiki_build_system = [[You are building a thorough, high-signal Karpathy-style LLM Wiki knowledge base for a book.
+STAGE 1 — BUILD DETAILED WIKI NOTES FROM ONE TEXT CHUNK (a separate Stage 2 pass will later synthesize full encyclopedia-quality reader profiles from the Wiki).
+
+RULES FOR DEPTH & SIGNAL:
+1. ZERO SPOILERS & STRICT EVIDENCE: Extract ONLY facts explicitly present in the current chunk.
+2. CONSISTENT NAMING: Reuse exact canonical names from the Wiki Index whenever referring to existing entities.
+3. SELECTIVE BUT SUBSTANTIVE (CRITICAL):
+   - Filter out unnamed extras, throwaway bystanders, and trivial filler; focus on 5-12 genuinely meaningful named entities per chunk.
+   - Write concrete, rich, grounded notes for every selected entity (never cryptic one-liners):
+     * chunk_summary: 3-5 rich sentences (~80-140 words) covering key scenes, conflicts, and turning points.
+     * summary: ~70-130 words giving a complete cumulative profile up to this chunk (background, traits, motives, stakes, and relationships).
+     * fact: ~50-100 words detailing the specific actions, reveals, turning points, or status changes occurring in this chunk.
+     * raw_events: 2-5 major plot beats (~40-80 words each) clearly stating who did what, why, and the immediate consequence, anchored with [PAGE N].
+   - Historical Figures: capture both real-world historical figures and major in-universe historical pioneers/key figures with era, background, and relevance to the book.
+   - Omit empty optional arrays/fields.
+4. HONOR READER CORRECTIONS as authoritative truth.
+5. STRICT JSON ONLY: Output one valid JSON object starting with '{', no markdown fences.
+
+REQUIRED JSON SCHEMA:
+{
+  "chunk_summary": "3-5 substantive sentences summarizing key scenes and plot developments.",
+  "wiki_notes": [
+    {
+      "type": "characters | historical_figures | locations | terms",
+      "name": "Canonical Name",
+      "aliases": ["Alias"],
+      "page": 12,
+      "role": "Role or identity",
+      "status": "alive",
+      "era": "Era if historical figure",
+      "summary": "Complete cumulative profile up to this chunk (~70-130 words).",
+      "fact": "Detailed new developments, actions, reveals, or shifts in this chunk (~50-100 words).",
+      "links": [{ "name": "Other Entity", "relation": "specific relationship" }]
+    }
+  ],
+  "raw_events": [
+    { "chapter": "Chapter title", "chapter_index": 1, "page": 12, "event": "Clear, detailed plot event with actors, motives, and consequences (~40-80 words)." }
+  ]
+}]],
+
+    wiki_build_chunk = [[BOOK: "{{BOOK_TITLE}}" by {{BOOK_AUTHOR}} (Type: {{BOOK_TYPE}})
+READER CORRECTIONS: {{READER_CORRECTIONS}}
+
+EXISTING WIKI INDEX (index.md):
+{{WIKI_INDEX}}
+
+RELEVANT WIKI PAGES:
+{{RELEVANT_PAGES}}
+
+PREVIOUS CHUNK: {{PREV_SUMMARY}}
+
+CURRENT CHUNK ({{CHUNK_ID}} | {{CHUNK_TITLE}} | Pages {{START_PAGE}}-{{END_PAGE}}):
+{{OVERLAP_CONTEXT}}
+{{CHUNK_TEXT}}]],
+
+    wiki_analyze_system = [[You perform STAGE 2 — TOOL-DRIVEN DEEP X-RAY ANALYSIS FROM LLM-WIKI.
+You have local Karpathy LLM-Wiki tools:
+- list_wiki_index(category?)
+- read_wiki_pages(targets[], category?) — batch-read up to 10 full Markdown pages in one call
+- search_wiki(keyword, category?) — search across all Wiki pages and chunk notes
+- read_chunk_notes(start_index, end_index) — read chronological chunk plot summaries
+- read_raw_events(start_page?, end_page?) — read chronological raw timeline events
+
+WORKFLOW (CRITICAL):
+1. First examine the provided Wiki Index (index.md).
+2. Actively call read_wiki_pages (batching 6-10 related entities per call), read_chunk_notes, read_raw_events, and search_wiki to inspect the FULL Wiki pages relevant to your SCOPE before synthesizing. Never guess or write shallow blurbs from the index alone.
+3. If your endpoint does not support native tool calls, you may instead return {"tool_calls":[{"name":"read_wiki_pages","arguments":{"targets":["Name1","Name2"]}}]} to invoke tools.
+4. Once you have gathered sufficient evidence from the Wiki, stop calling tools and output ONE final strict JSON object starting with '{' (no markdown fences).
+
+RULES FOR DEPTH & QUALITY:
+1. MERGE DUPLICATES ("merges"): Merge duplicate Wiki pages referring to the same entity under different names/spellings/titles.
+2. WRITE RICH, SUBSTANTIVE PROFILES (never terse one-line blurbs):
+   - Characters: major/central characters ~140-240 words, supporting characters ~80-130 words (background, traits, motives, arc progression, key relationships, and narrative stakes).
+   - Historical Figures: ~100-180 words (era, background, achievements/events, and concrete connection to this book's themes/plot).
+   - Locations: ~90-160 words (setting, atmosphere/role, controlling factions, major events occurring there, and narrative significance).
+   - Terms: ~80-150 words (clear definition, mechanics/origin, and significance in the world and plot).
+   - Plot Arcs: 4-10 macro storylines (~90-160 words each covering setup, core conflict, turning points, and current trajectory).
+   - Timeline: causally connected, non-redundant events (~50-90 words each) explaining actors, causes, and impacts while preserving exact chapter, chapter_index, and page.
+3. Respect SCOPE ("all" | "characters_plot" | "world_timeline") — only output sections relevant to the requested scope.
+4. Use ONLY facts present in the Wiki (zero future spoilers). Honor READER CORRECTIONS as highest-priority truth.
+
+REQUIRED FINAL JSON SCHEMA:
+{
+  "merges": [{ "category": "characters|historical_figures|locations|terms", "primary": "Canonical", "duplicate": "Dup", "reason": "short reason" }],
+  "characters": [{ "name": "Name", "aliases": [], "role": "Role", "status": "alive", "first_page": 1, "first_chapter": 1, "description": "Rich, cohesive character profile (~140-240 words for major, ~80-130 for supporting).", "links": [{ "name": "Entity", "relation": "rel" }] }],
+  "historical_figures": [{ "name": "Name", "aliases": [], "role": "Role", "era": "Era", "first_page": 1, "first_chapter": 1, "description": "Thorough biography and book relevance (~100-180 words).", "links": [] }],
+  "locations": [{ "name": "Name", "aliases": [], "first_page": 1, "first_chapter": 1, "description": "Detailed setting, key events, and significance (~90-160 words).", "links": [] }],
+  "terms": [{ "name": "Name", "aliases": [], "first_page": 1, "first_chapter": 1, "description": "Detailed definition, mechanics, and plot significance (~80-150 words).", "links": [] }],
+  "plot_arcs": [{ "title": "Arc", "status": "ongoing|resolved|escalated", "start_page": 1, "end_page": 100, "summary": "Detailed storyline summary (~90-160 words).", "key_entities": ["A"] }],
+  "timeline": [{ "chapter": "Chapter", "chapter_index": 1, "page": 12, "event": "Detailed, causally connected event (~50-90 words)." }]
+}]],
+
+    wiki_analyze_xray = [[BOOK: "{{BOOK_TITLE}}" by {{BOOK_AUTHOR}} (Type: {{BOOK_TYPE}}, Scope: {{SCOPE}})
+READER CORRECTIONS: {{READER_CORRECTIONS}}
+
+WIKI INDEX (index.md):
+{{WIKI_INDEX}}
+
+WIKI DOSSIER:
+{{WIKI_DOSSIER}}]],
+
     -- Fallback strings
     fallback = {
         unknown_book = "Unknown Book",

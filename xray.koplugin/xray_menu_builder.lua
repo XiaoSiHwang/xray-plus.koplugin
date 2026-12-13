@@ -595,6 +595,12 @@ function M:getSubMenuItems()
                         separator = true,
                     },
                     {
+                        text = self.loc:t("menu_llm_wiki") or "LLM-Wiki Knowledge Base",
+                        keep_menu_open = true,
+                        sub_item_table_func = function() return self:getWikiSettingsMenu() end,
+                        separator = true,
+                    },
+                    {
                         is_api_keys = true,
                         text = self.loc:t("menu_api_keys") or "API Keys & Providers", 
                         keep_menu_open = true,

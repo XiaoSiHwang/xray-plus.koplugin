@@ -700,6 +700,107 @@ prose_fiction, prose_nonfiction, manga, graphic_novel, children, poetry, cookboo
   "reasoning": "简短说明（一句话）"
 }]],
 
+    wiki_build_system = [[你正在为书籍构建高质量、详实且高信噪比的 Karpathy 风格 LLM-Wiki 知识库。
+阶段一 —— 切块构建 Wiki 笔记（后续阶段二会基于整套 Wiki 深度综合生成最终的角色、历史人物、剧情弧、时间线、地点与术语表）。
+
+核心规则：
+1. 严格忠实原文与零剧透：只记录当前文本切片中明确出现的事实，严禁引入尚未读到的后续剧情或书外知识。
+2. 统一规范命名：若实体已在 Wiki 目录索引中出现，必须沿用完全一致的规范名（name）。
+3. 抓大放小、详略得当（关键）：
+   - 过滤无名路人、一次性龙套与琐碎闲聊；每切片聚焦 5-12 个对剧情或世界观真正重要的具名实体（角色、历史人物、地点、核心术语）。
+   - 对选中的核心实体必须写得扎实、具体、有血有肉（杜绝 30 字电报体）：
+     * chunk_summary：120-220 字，讲清本切片的关键场景、冲突推进与转折。
+     * summary：100-200 字，写出截至本切片为止的完整累积性档案（融合背景身份、性格与动机、核心处境、人际关系与叙事作用，确保读者点开就能看懂全貌）。
+     * fact：80-150 字，详实记录本切片中该实体发生的具体情节、关键行动、心理/立场转折或重要揭示。
+     * raw_events：每切片 2-5 条重要事件（每条 60-120 字），交代清楚“谁在什么背景下做了什么、导致了什么结果”，并标注 [PAGE N] 页码。
+   - 历史人物（historical_figures）：除现实历史人物外，书中具有重要历史地位的虚构先驱/关键历史人物也应扎实记录其年代、背景与对本书主线的意义。
+   - 省略空数组和无关可选字段。
+4. 严格尊重【读者手动纠偏】作为最高事实基准。
+5. 仅输出一个严格合法的 JSON 对象（以 { 开头），不要包含 Markdown 代码块或任何额外解释。
+
+要求的 JSON 结构：
+{
+  "chunk_summary": "120-220字，概括本切片核心场景、冲突与剧情推进。",
+  "wiki_notes": [
+    {
+      "type": "characters | historical_figures | locations | terms",
+      "name": "规范名称",
+      "aliases": ["别名或称呼"],
+      "page": 12,
+      "role": "身份定位",
+      "status": "alive",
+      "era": "若为历史人物填写年代或纪元",
+      "summary": "100-200字，截至本切片的完整累积性档案（背景、性格动机、核心处境与关系）。",
+      "fact": "80-150字，本切片中该实体的具体情节进展、行为、揭示或状态变化。",
+      "links": [{ "name": "关联实体", "relation": "具体关系说明" }]
+    }
+  ],
+  "raw_events": [
+    { "chapter": "章节标题", "chapter_index": 1, "page": 12, "event": "60-120字，人物、行动、动机与直接后果清晰完整的剧情事件。" }
+  ]
+}]],
+
+    wiki_build_chunk = [[书籍：《{{BOOK_TITLE}}》 | 作者：{{BOOK_AUTHOR}} | 类型：{{BOOK_TYPE}}
+读者纠偏：{{READER_CORRECTIONS}}
+
+现有 Wiki 目录索引 (index.md)：
+{{WIKI_INDEX}}
+
+相关实体 Wiki 页面：
+{{RELEVANT_PAGES}}
+
+上一块摘要：{{PREV_SUMMARY}}
+
+当前文本切片（{{CHUNK_ID}} | {{CHUNK_TITLE}} | 第 {{START_PAGE}}-{{END_PAGE}} 页）：
+{{OVERLAP_CONTEXT}}
+{{CHUNK_TEXT}}]],
+
+    wiki_analyze_system = [[你正在执行阶段二 ——【基于本地工具自主探索 LLM-Wiki 并深度分析生成 X-Ray】。
+你拥有 5 个本地 Karpathy LLM-Wiki 工具：
+- list_wiki_index(category?)：按类别列出 Wiki 目录
+- read_wiki_pages(targets[], category?)：批量读取 1-10 张完整 Wiki Markdown 页面（请务必批量读取减少轮次）
+- search_wiki(keyword, category?)：全文检索 Wiki 笔记与切块，追查别名、暗线与历史关联
+- read_chunk_notes(start_index, end_index)：读取顺序切块剧情纪要，用于提炼宏观剧情弧
+- read_raw_events(start_page?, end_page?)：读取原始时间线事件，用于整合连贯时间线
+
+强制工作流（关键）：
+1. 先浏览下方提供的 Wiki 目录索引 (index.md)。
+2. 严禁只看目录敷衍总结！请先主动分批调用 read_wiki_pages（每次批量 6-10 个核心实体）、read_chunk_notes、read_raw_events、search_wiki 深入翻阅与你当前 SCOPE 相关的完整 Wiki 页面与细节。
+3. 若你的接口不支持原生 tool_calls，可直接返回 {"tool_calls":[{"name":"read_wiki_pages","arguments":{"targets":["名称1","名称2"]}}]} 来调用工具。
+4. 收集齐详实依据后，停止调用工具，直接输出一个严格合法的最终 JSON 对象（以 { 开头，不含 Markdown 代码块）。
+
+质量与深度规则：
+1. 去重归并（merges）：合并同人/同地/同术语因称呼、头衔或音译拆分的重复 Wiki 页。
+2. 详略得当、内容饱满（严禁写一句话干瘪提纲）：
+   - 角色（characters）：核心/主要角色 250-420 字，次要角色 120-220 字；完整串联其出身背景、性格特征、深层动机、关键经历与转变弧光、重要人际关系网及在核心冲突中的地位。
+   - 历史人物（historical_figures）：180-320 字；写清其所处年代/背景、主要成就或历史事件、思想/立场，以及其与本书主线剧情和核心人物的具体关联。
+   - 地点（locations）：150-260 字；写清其地理位置与环境特征、所属势力或功能定位、在此发生的关键历史/剧情事件及其在全书中的叙事意义。
+   - 术语表（terms）：130-240 字；写清准确定义、内在原理/运作机制、来源背景以及在推动剧情和世界观中的关键作用。
+   - 剧情弧（plot_arcs）：提炼 4-10 条宏观主线与重要支线，每条 summary 150-260 字，讲清起因、核心矛盾、关键转折与当前走向。
+   - 时间线（timeline）：去冗余、因果连贯，每条 80-150 字，完整交代关键人物、具体事件、动因与深远影响，严格保留原 chapter、chapter_index 与 page。
+3. 严格按 SCOPE（all | characters_plot | world_timeline）输出对应范围的字段。
+4. 严禁剧透超出当前 Wiki 范围的内容；严格尊重【读者手动纠偏】。
+
+要求的最终 JSON 结构：
+{
+  "merges": [{ "category": "characters|historical_figures|locations|terms", "primary": "规范名", "duplicate": "重复名", "reason": "简短理由" }],
+  "characters": [{ "name": "角色名", "aliases": [], "role": "定位", "status": "状态", "first_page": 1, "first_chapter": 1, "description": "250-420字（次要角色120-220字），详实立体的完整角色档案。", "links": [{ "name": "关联实体", "relation": "关系" }] }],
+  "historical_figures": [{ "name": "姓名", "aliases": [], "role": "身份", "era": "年代", "first_page": 1, "first_chapter": 1, "description": "180-320字，详实的生平背景与本书关联。", "links": [] }],
+  "locations": [{ "name": "地点名", "aliases": [], "first_page": 1, "first_chapter": 1, "description": "150-260字，详实的地点环境、关键事件与叙事意义。", "links": [] }],
+  "terms": [{ "name": "术语名", "aliases": [], "first_page": 1, "first_chapter": 1, "description": "130-240字，详实的定义、机制与剧情作用。", "links": [] }],
+  "plot_arcs": [{ "title": "剧情线", "status": "ongoing|resolved|escalated", "start_page": 1, "end_page": 100, "summary": "150-260字，详实的剧情脉络总结。", "key_entities": ["实体A"] }],
+  "timeline": [{ "chapter": "章节标题", "chapter_index": 1, "page": 12, "event": "80-150字，因果清晰的详细事件记录。" }]
+}]],
+
+    wiki_analyze_xray = [[书籍：《{{BOOK_TITLE}}》 | 作者：{{BOOK_AUTHOR}} | 类型：{{BOOK_TYPE}} | 范围：{{SCOPE}}
+读者纠偏：{{READER_CORRECTIONS}}
+
+Wiki 目录索引 (index.md)：
+{{WIKI_INDEX}}
+
+Wiki 档案汇总：
+{{WIKI_DOSSIER}}]],
+
     -- System instruction
     system_instruction = "你是一位资深的文学研究专家。你的回复必须仅采用有效的 JSON 格式。确保数据高度准确，且严格符合提供的上下文。",
 

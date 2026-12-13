@@ -59,6 +59,8 @@ safeRequireMixin("xray_booktype")
 safeRequireMixin("xray_style_cards")
 safeRequireMixin("xray_menu_builder")
 safeRequireMixin("xray_timeline_summary")
+safeRequireMixin("xray_wiki_engine")
+safeRequireMixin("xray_wiki_ui")
 
 
 function XRayPlugin:init()
@@ -289,6 +291,9 @@ function XRayPlugin:destroy()
     if self.cancelTimelineRegeneration then
         pcall(function() self:cancelTimelineRegeneration() end)
     end
+    if self.cancelWikiScan then
+        pcall(function() self:cancelWikiScan("plugin destroyed") end)
+    end
     
     if self.active_mention_scan and self.active_mention_scan.cancel_handle then
         self.active_mention_scan.cancel_handle:cancel()
@@ -383,6 +388,9 @@ function XRayPlugin:onSuspend()
     end
     if self.cancelTimelineRegeneration then
         pcall(function() self:cancelTimelineRegeneration() end)
+    end
+    if self.cancelWikiScan then
+        pcall(function() self:cancelWikiScan("Device suspended") end)
     end
     if self.flushSeriesSync then
         pcall(function() self:flushSeriesSync() end)
@@ -598,6 +606,9 @@ function XRayPlugin:cancelBackgroundWork(reason)
     if self.is_sequential_scan_active and not self.active_sequential_is_manual and self.cancelSequentialChapterScan then
         pcall(function() self:cancelSequentialChapterScan() end)
     end
+    if self.is_wiki_scan_active and not self.active_sequential_is_manual and self.cancelWikiScan then
+        pcall(function() self:cancelWikiScan(reason or "background work cancelled") end)
+    end
     if self._unit_scan_in_progress and not self._unit_scan_manual and self._cancelUnitScanChild then
         pcall(function() self:_cancelUnitScanChild(reason or "background work cancelled") end)
     end
@@ -647,6 +658,12 @@ function XRayPlugin:reclaimMemory(level)
         end
         if self._cancelGateRefinement then
             pcall(function() self:_cancelGateRefinement("critical memory reclaim") end)
+        end
+        if self.releaseWikiMemory then
+            pcall(function() self:releaseWikiMemory() end)
+        end
+        if self.is_wiki_scan_active and not self.active_sequential_is_manual and self.cancelWikiScan then
+            pcall(function() self:cancelWikiScan("critical memory reclaim") end)
         end
     end
 end
@@ -1061,13 +1078,15 @@ function XRayPlugin:scheduleBackgroundCatchUp(delay)
             subprocess = true,
             document = document,
             run = function(done)
-                self:continueWithFetch(reading_percent, is_update, last_fetch_page, true, target_page, function(success, err_code)
+                local finish_cb = function(success, err_code)
                     done()
                     if self.destroyed or not self.ui or self.ui.document ~= document then return end
                     if success then
                         self.last_bg_fetch_time = os.time()
+                        self.book_data = self.book_data or {}
+                        self.book_data.last_fetch_page = math.max(self.book_data.last_fetch_page or 0, target_page or 0)
                         local curr_limit = self:getCatchUpTargetLimit()
-                        local lfp = self.book_data and self.book_data.last_fetch_page or target_page
+                        local lfp = self.book_data.last_fetch_page or target_page
                         if self:isAnthologyMode() then
                             local curr_page = self.ui:getCurrentPage()
                             local curr_story = self:getCurrentStory(curr_page)
@@ -1078,23 +1097,30 @@ function XRayPlugin:scheduleBackgroundCatchUp(delay)
                             end
                         end
                         if lfp < curr_limit then
-                            self:log("XRayPlugin: Batch completed up to page " .. tostring(lfp) .. ". Next batch queued for target page " .. tostring(curr_limit))
+                            self:log("XRayPlugin: Wiki catch-up completed up to page " .. tostring(lfp) .. ". Next pass queued for target page " .. tostring(curr_limit))
                             self.pending_background_fetch = true
                             self:scheduleBackgroundCatchUp(catchup_cd)
                         else
-                            self:log("XRayPlugin: Catch-up fully completed up to page " .. tostring(lfp))
+                            self:log("XRayPlugin: Wiki catch-up fully completed up to page " .. tostring(lfp))
                             self:clearPendingBackgroundFetch()
                         end
                     elseif err_code == "ALREADY_COVERED" then
-                        self:log("XRayPlugin: Catch-up batch already covered at page " .. tostring(target_page) .. ". Clearing pending catch-up.")
                         self:clearPendingBackgroundFetch()
                     else
-                        -- If failed, wait for next network event or reschedule if still online
                         if utils:isSilentNetworkAvailable() then
                             self:scheduleBackgroundCatchUp(catchup_cd)
                         end
                     end
-                end)
+                end
+                if self.runWikiPipeline then
+                    self:runWikiPipeline({
+                        is_manual = false,
+                        max_page = target_page,
+                        on_done = finish_cb,
+                    })
+                else
+                    finish_cb(false, "LLM-Wiki engine unavailable")
+                end
             end,
             cancel = function()
                 if self.bg_fetch_active and self.cancelActiveAIRequest then
@@ -1602,7 +1628,15 @@ function XRayPlugin:triggerBackgroundMergeFetch(chapter_title)
                     end
                 end
 
-                self:continueWithFetch(reading_percent, is_update, last_fetch_page, true, target_page, on_complete_cb) -- is_silent=true
+                if self.runWikiPipeline then
+                    self:runWikiPipeline({
+                        is_manual = false,
+                        max_page = target_page,
+                        on_done = on_complete_cb,
+                    })
+                else
+                    on_complete_cb(false, "LLM-Wiki engine unavailable")
+                end
             end,
             cancel = function()
                 if self.bg_fetch_active and self.cancelActiveAIRequest then
