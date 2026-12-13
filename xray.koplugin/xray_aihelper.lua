@@ -336,7 +336,16 @@ function AIHelper:makeRequest(url, headers, request_body, timeout, maxtime)
             local clen = tonumber(response_headers["content-length"])
             if clen and #response_text < clen then return nil, "error_incomplete", "Incomplete response" end
         end
-        if ok == nil and (code == "timeout" or tostring(code):find("timeout")) then return nil, "error_timeout", "Connection timed out" end
+        if ok == nil and (code == "timeout" or tostring(code):find("timeout")) then
+            self:log("AIHelper: Sync request timed out")
+            return nil, "error_timeout", "Connection timed out"
+        end
+        if not ok or tonumber(code) ~= 200 then
+            self:log(string.format("AIHelper: Sync request finished with code %s", tostring(code)))
+            if response_text and #response_text > 0 then
+                self:log("AIHelper: Sync error response: " .. response_text:sub(1, 300))
+            end
+        end
         return ok, code, response_text, status
     end
     
@@ -822,6 +831,7 @@ function AIHelper:normalizeOpenRouterStream(response_text, stream_format)
             content = {{ type = "text", text = text }},
         })
     end
+    self:log(string.format("AIHelper: Stream finished (finish_reason=%s, %d chars)", tostring(finish_reason), #text))
     return json.encode({
         choices = {{
             finish_reason = finish_reason,
@@ -851,6 +861,7 @@ function AIHelper:makeRequestAsync(request_params, result_file)
             local http_req = require("socket.http")
             local https_req = require("ssl.https")
             local ltn12_req = require("ltn12")
+            local json_req = require("json")
             local socketutil_req = require("socketutil")
             https_req.cert_verify = false
             -- Increased timeout to 600s (10m) to accommodate reasoning models computing in the background
@@ -859,9 +870,21 @@ function AIHelper:makeRequestAsync(request_params, result_file)
             local requests = request_params
             if request_params.url then requests = { request_params } end -- Handle single request fallback
 
-            local success_found = false
+            -- The parent polls this file to show live progress in its wait dialog.
+            local progress_file = result_file .. ".progress"
+            local function write_progress(text)
+                local f = io.open(progress_file, "w")
+                if f then
+                    f:write(text)
+                    f:close()
+                end
+            end
+
+            local result_written = false
+            local failures = {}
             for i, req in ipairs(requests) do
                 self:log(string.format("AIHelper Child: Sending request %d/%d to %s (%s)", i, #requests, req.provider, req.model or "default"))
+                write_progress(string.format("Request %d/%d → %s", i, #requests, req.provider))
                 
                 local ok, code, response_headers, status, response_text, code_num
                 local attempts = 0
@@ -870,19 +893,55 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                 while attempts < max_attempts do
                     attempts = attempts + 1
                     local response_body = {}
+                    local received, reported = 0, 0
+                    local body_sink = socketutil_req.table_sink(response_body)
                     local request = {
                         url = req.url,
                         method = "POST",
                         headers = req.headers or {},
                         source = ltn12_req.source.string(req.body or ""),
-                        sink = socketutil_req.table_sink(response_body)
+                        sink = function(chunk, err)
+                            if chunk then
+                                received = received + #chunk
+                                if received - reported >= 8192 then
+                                    reported = received
+                                    write_progress(string.format("Receiving %s · %.1f KB", req.provider, received / 1024))
+                                end
+                            end
+                            return body_sink(chunk, err)
+                        end,
                     }
                     ok, code, response_headers, status = http_req.request(request)
                     response_text = table.concat(response_body)
                     response_body = nil
                     code_num = tonumber(code)
 
-                    if code_num == 503 and attempts < max_attempts then
+                    -- 502/504 are gateway timeouts as well, and are usually transient
+                    if (code_num == 502 or code_num == 504) and attempts < max_attempts then
+                        -- The gateway gave up while the model was still generating (long analyses).
+                        -- Streaming keeps bytes flowing so the proxy read timeout never fires.
+                        local body_ok, body_tbl = pcall(json_req.decode, req.body or "")
+                        if body_ok and type(body_tbl) == "table" then
+                            body_tbl.stream = true
+                            -- The first attempt died mid-generation, so give the model more room to
+                            -- finish a long JSON answer in one streamed response.
+                            local budget = tonumber(body_tbl.max_completion_tokens) or tonumber(body_tbl.max_tokens) or 0
+                            if budget < 32768 then
+                                if body_tbl.max_completion_tokens then
+                                    body_tbl.max_completion_tokens = 32768
+                                else
+                                    body_tbl.max_tokens = 32768
+                                end
+                            end
+                            req.body = json_req.encode(body_tbl)
+                            req.stream_format = "openai"
+                            write_progress(string.format("Gateway timeout (%d) · retrying %s with streaming", code_num, req.provider))
+                            self:log(string.format("AIHelper Child: %d gateway timeout — retrying %s with streaming", code_num, req.provider))
+                        else
+                            self:log(string.format("AIHelper Child: %d gateway error — retrying in 2s...", code_num))
+                            socket.sleep(2)
+                        end
+                    elseif code_num == 503 and attempts < max_attempts then
                         self:log("AIHelper Child: 503 Service Overloaded — retrying in 2s...")
                         socket.sleep(2)
                     else
@@ -901,7 +960,11 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                     end
                 end
 
-                if code_num == 200 and req.stream_format then
+                -- Streaming is only requested for endpoints that understand it, but a relay may
+                -- still answer with a plain JSON body; only try to unwrap real SSE payloads.
+                local looks_streamed = response_text ~= nil
+                    and (response_text:find("^%s*data:") ~= nil or response_text:find("^%s*event:") ~= nil)
+                if code_num == 200 and req.stream_format and looks_streamed then
                     local normalized, stream_error = self:normalizeOpenRouterStream(response_text, req.stream_format)
                     if normalized then
                         response_text = normalized
@@ -915,6 +978,7 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                 end
 
                 self:log("AIHelper Child: Request finished with code " .. tostring(code))
+                write_progress("Response received · parsing")
 
                 -- Add pacing after transient failures to avoid "cascading" quota/load issues on fallback
                 if code_num == 429 or code_num == 503 then
@@ -1083,7 +1147,7 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                             f:write(response_text)
                             f:close()
                             self:log("AIHelper Child: Result written to " .. result_file)
-                            success_found = true
+                            result_written = true
                             response_text = nil
                             collectgarbage("collect")
                             break
@@ -1097,6 +1161,7 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                             -- Last provider also failed validation — write it anyway so main thread can attempt repair
                             local f = io.open(result_file, "w")
                             if f then
+                                result_written = true
                                 f:write(tostring(code) .. "\n")
                                 f:write(req.provider .. "\n")
                                 f:write(response_text)
@@ -1104,6 +1169,14 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                             end
                             response_text = nil
                             collectgarbage("collect")
+                        else
+                            -- The answer itself was unusable; report this rather than the next
+                            -- provider's unrelated failure.
+                            failures[#failures + 1] = {
+                                code = "error_parse",
+                                provider = req.provider,
+                                text = "Response was truncated or not valid JSON (max output tokens reached?)",
+                            }
                         end
                     end
                 else
@@ -1111,18 +1184,26 @@ function AIHelper:makeRequestAsync(request_params, result_file)
                     if response_text and #response_text > 0 then
                         self:log("AIHelper Child: Error response: " .. response_text:sub(1, 500))
                     end
-                    -- If it's the last one, write the error
-                    if i == #requests then
-                        local f = io.open(result_file, "w")
-                        if f then
-                            f:write(tostring(code) .. "\n")
-                            f:write(req.provider .. "\n")
-                            f:write(response_text)
-                            f:close()
-                        end
-                        response_text = nil
-                        collectgarbage("collect")
-                    end
+                    -- Remember every failure, but report the primary one to the UI:
+                    -- a dead fallback must not mask why the main model failed.
+                    failures[#failures + 1] = { code = code, provider = req.provider, text = response_text }
+                    response_text = nil
+                    collectgarbage("collect")
+                end
+            end
+            if not result_written and failures[1] then
+                local primary = failures[1]
+                local summary = {}
+                for _, failure in ipairs(failures) do
+                    summary[#summary + 1] = string.format("%s %s", tostring(failure.code), failure.provider)
+                end
+                self:log("AIHelper Child: All providers failed (" .. table.concat(summary, ", ") .. ")")
+                local f = io.open(result_file, "w")
+                if f then
+                    f:write(tostring(primary.code) .. "\n")
+                    f:write(primary.provider .. "\n")
+                    f:write(primary.text or "")
+                    f:close()
                 end
             end
             socketutil_req:reset_timeout()

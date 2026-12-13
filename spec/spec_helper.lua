@@ -147,6 +147,7 @@ package.loaded["ui/widget/buttondialog"] = {
         local dialog = { type = "ButtonDialog", args = args }
         for k, v in pairs(args) do dialog[k] = v end
         dialog.getSize = function() return { w = 800, h = 100 } end
+        dialog.setTitle = function(self, t) self.title = t end
         return dialog
     end
 }

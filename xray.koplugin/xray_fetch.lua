@@ -9,6 +9,7 @@ local utils = require(plugin_path .. "xray_utils")
 local SeriesManager = require(plugin_path .. "xray_seriesmanager")
 local conductor = require(plugin_path .. "xray_conductor")
 
+
 local function bookHasEntities(b, sm)
     if not b or type(b) ~= "table" then return false end
     if sm and sm.hasBookEntities then return sm.hasBookEntities(b) end
@@ -687,12 +688,16 @@ function M:continueWithFetch(reading_percent, is_update, last_fetch_page, is_sil
     -- We use the async path for ALL fetches so we never need Trapper:dismissableRunInSubprocess
     -- (which requires an InfoMessage widget and breaks with ButtonDialog).
     local wait_msg
+    local wait_prefix
     local is_cancelled = false
     local result_file
     local request_pid
     local cancelActiveRequest
 
     local function finishActiveRequest()
+        if result_file then
+            pcall(function() os.remove(result_file .. ".progress") end)
+        end
         request_pid = nil
         result_file = nil
         clearFetchState()
@@ -720,15 +725,14 @@ function M:continueWithFetch(reading_percent, is_update, last_fetch_page, is_sil
     self._active_ai_cancel = cancelActiveRequest
 
     if not is_silent then
-        local ButtonDialog = require("ui/widget/buttondialog")
         local fetch_text = is_update
             and (self.loc:t("updating_ai", self.ai_provider or "AI") or "Updating X-Ray...")
             or  (self.loc:t("fetching_ai",  self.ai_provider or "AI") or "Fetching X-Ray...")
-        local wait_sub = title .. "\n\n" .. (self.loc:t("fetching_wait") or "This may take a moment.\nTap Cancel to stop.")
+        wait_prefix = fetch_text .. "\n" .. title
         wait_msg = ButtonDialog:new{
             modal = true,
-            title = fetch_text .. "\n\n" .. wait_sub,
-            text  = wait_sub,
+            title = wait_prefix .. "\n\nPreparing request...",
+            text  = title,
             tap_close_callback = function()
                 cancelActiveRequest("Fetch cancelled by user")
             end,
@@ -974,7 +978,7 @@ function M:continueWithFetch(reading_percent, is_update, last_fetch_page, is_sil
                 end
                 if ok and lfs and lfs.dir then
                     for file in lfs.dir(settings_xray_dir) do
-                        if file:find("^bg_fetch_.*%.json$") then
+                        if file:find("^bg_fetch_.*%.json$") or file:find("^bg_fetch_.*%.json%.progress$") then
                             os.remove(settings_xray_dir .. "/" .. file)
                         end
                     end
@@ -1000,8 +1004,31 @@ function M:continueWithFetch(reading_percent, is_update, last_fetch_page, is_sil
 
             local request_started_at = os.time()
             local request_timeout = 600
+            local last_wait_update, last_wait_stage = 0, nil
+            -- The child writes its current stage (and streaming progress) to a
+            -- side file; show it here so a long request never looks frozen.
+            local function refreshWaitMessage()
+                if not wait_msg then return end
+                local stage = "Waiting for response..."
+                if result_file then
+                    local progress_f = io.open(result_file .. ".progress", "r")
+                    if progress_f then
+                        stage = progress_f:read("*l") or stage
+                        progress_f:close()
+                    end
+                end
+                local now = os.time()
+                -- Repaint on every stage change, otherwise throttle the elapsed counter
+                -- so an e-ink screen is not refreshed every poll.
+                if stage == last_wait_stage and now - last_wait_update < 5 then return end
+                last_wait_update, last_wait_stage = now, stage
+                local new_title = string.format("%s\n\n%s\nElapsed: %ds", wait_prefix or "", stage, now - request_started_at)
+                if new_title == wait_msg.title then return end
+                wait_msg:setTitle(new_title)
+            end
             local function poll()
                 if is_cancelled then return end
+                refreshWaitMessage()
                 if self.destroyed then
                     cancelActiveRequest("Fetch stopped because plugin was destroyed")
                     return
